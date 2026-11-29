@@ -611,6 +611,26 @@ _STORAGE_WORDS = (
     "database", "dataset", "backup", "backups", "files", "photos", "images",
     "documents", "logs", "media", "library", "catalogue", "catalog", "keep",
 )
+#: "<size> of <noun>" -- the construction itself, whatever the noun is.
+#:
+#: _STORAGE_WORDS is a whitelist of the things data is usually called, and it
+#: decided outcomes by vocabulary rather than by sentence: "12 TB of logs" and
+#: "12 TB of event history" both read, while "12 TB of events" returned None
+#: and the description was refused for a figure plainly stated in it.
+#: "uploads", "attachments" and "telemetry" fail the same way, and adding each
+#: one as it turns up keeps the fragility while hiding it.
+#:
+#: Someone writing "12 TB of X" is stating a size of X, for any X. The
+#: disqualifying list below still runs first and still has the final say, so
+#: "16 GB of RAM" and "500 GB of egress" are excluded on the word that makes
+#: them something else -- which is the check that was actually carrying the
+#: safety here all along.
+_OF_SOMETHING = re.compile(r"\s+of\s+[a-z]", re.I)
+
+#: Words naming something that is either moved or kept, depending on the
+#: sentence. See the use site.
+_MOVED_OR_KEPT = frozenset({"upload", "download"})
+
 #: Words that make it something else entirely. RAM is the dangerous one: a
 #: description saying "4 vCPU / 16 GB" must never be read as 16 GB of disk.
 _NOT_STORAGE_WORDS = (
@@ -685,9 +705,24 @@ def stated_storage_gb(description: str) -> float | None:
         # 2 TB and throws away the one real figure in the sentence.
         near = description[max(0, match.start() - 22) : match.end() + 26].lower()
         wide = description[max(0, match.start() - 60) : match.end() + 60].lower()
-        if any(w in near for w in _NOT_STORAGE_WORDS):
+        of_something = bool(
+            _OF_SOMETHING.search(description[match.start() : match.end() + 26])
+        )
+        # "upload" and "download" name either a transfer or a pile of files,
+        # and only the sentence says which. "100 GB upload per day" is
+        # bandwidth; "90 TB of uploads" is what users have stored. Treating
+        # them as always-transfer dropped the second, so they stop
+        # disqualifying when the size is stated AS a quantity of them. Every
+        # other word in the list keeps its veto either way -- "500 GB of
+        # egress" is still egress.
+        disqualifiers = (
+            tuple(w for w in _NOT_STORAGE_WORDS if w not in _MOVED_OR_KEPT)
+            if of_something
+            else _NOT_STORAGE_WORDS
+        )
+        if any(w in near for w in disqualifiers):
             continue
-        if not any(w in wide for w in _STORAGE_WORDS):
+        if not (any(w in wide for w in _STORAGE_WORDS) or of_something):
             continue
         best = gb if best is None else max(best, gb)
     return best

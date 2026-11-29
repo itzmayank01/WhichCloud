@@ -260,3 +260,63 @@ def test_a_per_run_figure_still_accumulates() -> None:
 
     total = batch_etl._raw_gb(c) + batch_etl._curated_gb(c)
     assert total == pytest.approx(500.0 * 30 * 1.25)
+
+
+# ── a size of something is a size, whatever the something is ────────────
+#
+# The qualifying check was a whitelist of nouns data is usually called, so
+# the outcome turned on vocabulary rather than on the sentence: "12 TB of
+# logs" and "12 TB of event history" both read, while "12 TB of events"
+# returned None -- and /describe then refused to price a figure stated
+# plainly in the description. "uploads", "attachments" and "telemetry" failed
+# the same way. Adding each noun as it turns up keeps the fragility and hides
+# it, so the construction qualifies instead.
+
+
+import pytest
+
+from whichcloud.constraints import stated_storage_gb
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("12 TB of events", 12288.0),
+        ("12 TB of event history", 12288.0),
+        ("12 TB of logs", 12288.0),
+        ("40 TB of attachments", 40960.0),
+        ("3 TB of telemetry", 3072.0),
+        ("90 TB of uploads", 92160.0),
+    ],
+)
+def test_a_size_of_any_noun_is_read(text, expected):
+    assert stated_storage_gb(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "4 vCPU / 16 GB RAM",
+        "16 GB of RAM",
+        "a server with 64 GB memory",
+        "500 GB of egress",
+        "500 GB out",
+        "2 TB per day of transfer",
+        # "upload" names a transfer here rather than a pile of files, and the
+        # rate words still carry their veto.
+        "100 GB upload per day",
+    ],
+)
+def test_sizes_that_are_not_storage_are_still_refused(text):
+    assert stated_storage_gb(text) is None
+
+
+def test_uploads_read_as_stored_but_uploading_does_not():
+    """The one word that means either, decided by the sentence.
+
+    "upload" sits in the disqualifying list because "100 GB upload per day"
+    is bandwidth. But "90 TB of uploads" is what users have put there, and
+    treating the word as always-transfer dropped it.
+    """
+    assert stated_storage_gb("90 TB of uploads") == 92160.0
+    assert stated_storage_gb("100 GB upload per day") is None
