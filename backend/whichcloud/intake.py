@@ -34,13 +34,13 @@ import hashlib
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from .pricing.models import REGIONS
-from .constraints import stated_storage_gb
+from .constraints import foreign_budget_note, stated_storage_gb
 from .requirements import Requirement
 
 #: Wall-clock budget per provider call. A provider slow to respond is one the
@@ -1058,6 +1058,23 @@ def _fast_heuristic_draft(description: str) -> RequirementDraft:
     )
 
 
+#: Money stated in a currency this tool does not price in.
+#:
+#: Every figure is USD, because the provider catalogs are. The model is told
+#: `budget_monthly_usd` is "monthly USD, 0 if unstated" and it does the right
+#: thing with "Rs 45,000 a month" -- it declines to convert, and returns 0.
+#: Declining is correct: guessing a rate would put an invented number against
+#: a real estimate.
+#:
+#: What followed was not. 0 reads as "unstated" everywhere downstream, so the
+#: field landed in `assumed` -- the list meaning "you did not tell us, so we
+#: chose" -- for a budget the description states outright. Someone who wrote
+#: their budget down was told it had been assumed, shown no budget verdict on
+#: any tier, and asked nothing.
+#:
+#: Naming it is the whole of the fix. The figure cannot be used, but the
+#: person can be told why in one sentence, which is the same bargain the
+#: quantity audit strikes for a size it cannot read.
 def parse_description(
     description: str,
     provider: Provider | None = None,
@@ -1137,10 +1154,35 @@ def parse_description(
     except ValueError as exc:
         raise IntakeError(f"Extracted requirement failed validation: {exc}") from exc
 
+    # A budget stated in a currency this tool does not price in is DROPPED,
+    # whatever the model returned for it -- which is the part that matters,
+    # because what it returns varies.
+    #
+    # Asked to read "Budget is about Rs 45,000 a month" into a field
+    # documented as "monthly USD", the model sometimes answers 0, and
+    # sometimes answers 600 -- roughly 45,000 rupees at a rate it was never
+    # given and this tool has no source for. The second is the dangerous one:
+    # an invented figure, indistinguishable from a stated one, deciding
+    # `within_budget` on every tier. Guarding on "the model returned nothing"
+    # therefore misses exactly the case worth guarding against.
+    #
+    # Same rule as _apply_stated_sizes in llm_extract: the model does not get
+    # a vote on a figure the text already gives. Here it cannot have the
+    # figure at all, so the honest result is no budget and one question
+    # asking for it in dollars. That question outranks the model's own --
+    # nothing it could ask is more useful than the number it could not read.
+    foreign = foreign_budget_note(description)
+    if foreign:
+        requirement = replace(requirement, budget_monthly_usd=None)
+
+    assumed = tuple(
+        a for a in draft.assumed if not (foreign and a == "budget_monthly_usd")
+    )
+
     return Intake(
         requirement=requirement,
-        assumed=tuple(draft.assumed),
-        clarifying_question=draft.question,
+        assumed=assumed,
+        clarifying_question=foreign or draft.question,
         provider=provider,
         raw=draft,
     )

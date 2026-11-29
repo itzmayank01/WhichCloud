@@ -2062,7 +2062,7 @@ def describe_route(body: DescribeIn) -> RecommendationOut:
         sizing_basis=SIZING_BASIS,
         budget_monthly_usd=float(budget) if budget else None,
         assumed=[str(a.get("field", "")) for a in plan.constraints.assumed_fields()],
-        clarifying_question=None,
+        clarifying_question=plan.constraints.currency_note or None,
         read_by=plan.extraction_reader or "planner",
         provider=provider,
     )

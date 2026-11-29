@@ -39,7 +39,13 @@ from pydantic import BaseModel, Field
 from whichcloud import quantity_audit
 from whichcloud.archetype import ARCHETYPES, COMPOSITE, UNKNOWN
 from whichcloud.architecture.readers import candidates, is_exhausted
-from whichcloud.constraints import stated_storage_gb, stated_size_is_retained_total, REQUIRED, Constraints
+from whichcloud.constraints import (
+    stated_storage_gb,
+    stated_size_is_retained_total,
+    foreign_budget_note,
+    REQUIRED,
+    Constraints,
+)
 from whichcloud.constraints import extract as phrase_extract
 from whichcloud.pricing import store
 
@@ -809,6 +815,36 @@ def _apply_stated_sizes(description: str, constraints) -> None:
     constraints.storage_is_retained_total = stated_size_is_retained_total(description)
 
 
+def _drop_foreign_budget(description: str, constraints) -> None:
+    """A budget in another currency is not the model's to convert.
+
+    The field is handed to the model documented as "monthly USD, 0 if
+    unstated". Asked to read "Budget is about Rs 45,000 a month" into it, it
+    sometimes answers 0 and sometimes answers 600 -- roughly 45,000 rupees
+    at a rate it was never given and this tool has no source for. The second
+    is the dangerous one: an invented figure, indistinguishable from a
+    stated one, deciding `within_budget` on all three tiers. Guarding on
+    "the model returned nothing" would miss exactly that case, so the figure
+    goes whatever came back.
+
+    Dropping it silently is its own bug, though -- the person stated the one
+    number they most wanted the estimate checked against. So the budget is
+    cleared and a question takes its place.
+
+    Applied at every return path, the cached one included, for the same
+    reason `_apply_stated_sizes` is: rows are keyed by description, so a row
+    written before this existed would serve the converted figure forever to
+    exactly the people who had already asked.
+    """
+    note = foreign_budget_note(description)
+    if not note:
+        return
+    constraints.budget_monthly_usd = 0.0
+    constraints.stated.discard("budget_monthly_usd")
+    constraints.evidence.pop("budget_monthly_usd", None)
+    constraints.currency_note = note
+
+
 def extract(
     description: str,
     *,
@@ -849,6 +885,7 @@ def extract(
                 # over (description, constraints) so re-running it costs
                 # nothing and can only tighten the answer.
                 _apply_stated_sizes(description, constraints)
+                _drop_foreign_budget(description, constraints)
                 constraints.unparsed_quantities = quantity_audit.audit(
                     description, constraints,
                 )
@@ -890,6 +927,7 @@ def extract(
 
     constraints, meta = _to_constraints(payload)
     _apply_stated_sizes(description, constraints)
+    _drop_foreign_budget(description, constraints)
     constraints.unparsed_quantities = quantity_audit.audit(description, constraints)
     if description:
         from whichcloud.availability import classify_availability
@@ -943,6 +981,7 @@ def _fallback(description: str, reason: str) -> tuple[Constraints, ExtractionMet
     # The degraded reader misses far more, so the net matters MORE here,
     # not less: this is the path most likely to have dropped a figure.
     _apply_stated_sizes(description, constraints)
+    _drop_foreign_budget(description, constraints)
     constraints.unparsed_quantities = quantity_audit.audit(
         description, constraints,
     )

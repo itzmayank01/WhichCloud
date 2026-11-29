@@ -200,6 +200,98 @@ _STAFF_ONLY = ("staff", "employee", "internal", "front desk", "back office",
                "our team", "doctors and", "only staff")
 
 
+_FOREIGN_MONEY = re.compile(
+    r"(?:"
+    r"(?:rs\.?|inr|rupees?|₹)\s*\d"
+    r"|\d[\d,]*(?:\.\d+)?\s*(?:rs\.?|inr|rupees?|lakh|crore)"
+    r"|[₹€£¥]\s*\d"
+    r"|\d[\d,]*(?:\.\d+)?\s*(?:eur|gbp|jpy|aud|cad)\b"
+    r")",
+    re.I,
+)
+
+#: An explicit dollar figure.
+_USD_MONEY = re.compile(r"\$\s?\d|\d[\d,]*(?:\.\d+)?\s*(?:usd|dollars?)\b", re.I)
+
+#: Where a budget gets stated. Only money in the same breath as one of these
+#: is the budget; a price, a turnover or a salary elsewhere in the paragraph
+#: is money the description mentions, not money this tool would spend.
+_BUDGET_ANCHOR = re.compile(
+    r"\b(?:budget(?:ed|s)?|afford|spend|spending|cap(?:ped)?|ceiling)\b",
+    re.I,
+)
+
+#: A sentence boundary. The budget's own clause is the window the currency is
+#: read from, because the sentence next door routinely states money in another
+#: one: "we charge $9 per seat. Budget is about Rs 45,000 a month."
+_SENTENCE_BREAK = re.compile(r"[.;\n]")
+
+#: What to call it, for the question asked back.
+_CURRENCY_NAMES = (
+    ("₹", "rupees"), ("rs", "rupees"), ("inr", "rupees"), ("rupee", "rupees"),
+    ("lakh", "rupees"), ("crore", "rupees"),
+    ("€", "euros"), ("eur", "euros"),
+    ("£", "pounds"), ("gbp", "pounds"),
+    ("¥", "yen"), ("jpy", "yen"),
+    ("aud", "Australian dollars"), ("cad", "Canadian dollars"),
+)
+
+
+def _sentence_span(text: str, position: int) -> tuple[int, int]:
+    """The sentence `position` falls inside, as (start, end)."""
+    starts = [m.end() for m in _SENTENCE_BREAK.finditer(text) if m.end() <= position]
+    ends = [m.start() for m in _SENTENCE_BREAK.finditer(text) if m.start() > position]
+    return (starts[-1] if starts else 0), (ends[0] if ends else len(text))
+
+
+def foreign_budget_note(description: str) -> str | None:
+    """A question to ask when the BUDGET was stated in another currency.
+
+    The figure that matters is the one the word "budget" is talking about,
+    not any figure in the paragraph. A description routinely states money in
+    two currencies for two different reasons -- "we did 2 crore in revenue
+    last year, budget is $600 a month" states turnover in one and spend in
+    the other -- and dropping a stated USD budget over a crore of turnover
+    would be a worse error than the one this exists to prevent.
+
+    So the currency is read from the budget's own sentence, and within it
+    from whichever figure sits closest to the word. Both narrowings are
+    load-bearing: without the sentence window, "we charge $9 per seat.
+    Budget is about Rs 45,000 a month" reads as a dollar budget; without
+    nearest-wins, "budget is Rs 45,000 and we charge $9" does too. Either
+    way the rupee figure would be handed to a model documented to return
+    monthly USD, and come back converted at a rate this tool has no source
+    for.
+    """
+    text = description or ""
+    for anchor in _BUDGET_ANCHOR.finditer(text):
+        lo, hi = _sentence_span(text, anchor.start())
+        clause = text[lo:hi]
+        here = anchor.start() - lo
+
+        def nearest(pattern: re.Pattern[str]) -> int | None:
+            spans = [
+                min(abs(m.start() - here), abs(m.end() - here))
+                for m in pattern.finditer(clause)
+            ]
+            return min(spans) if spans else None
+
+        foreign, usd = nearest(_FOREIGN_MONEY), nearest(_USD_MONEY)
+        if foreign is None:
+            continue
+        if usd is not None and usd <= foreign:
+            return None
+        hit = _FOREIGN_MONEY.search(clause)
+        token = hit.group(0).lower() if hit else ""
+        name = next((n for t, n in _CURRENCY_NAMES if t in token), "that currency")
+        return (
+            f"Your budget looks like it is in {name}. Every figure here is in US "
+            f"dollars, and converting it is not ours to guess \u2014 restate the budget "
+            f"in USD and it will be checked against the estimate."
+        )
+    return None
+
+
 @dataclass
 class Constraints:
     """Extracted constraints, each carrying where it came from."""
@@ -213,6 +305,11 @@ class Constraints:
     requests_per_day: int = 0
     peak_shape: PeakShape = "flat"
     budget_monthly_usd: float = 0.0
+    #: Set when a budget was stated in a currency this tool does not
+    #: price in. The figure is NOT converted and NOT stored; this is the
+    #: question asked back instead, because a budget the description
+    #: gives and the estimate ignores is worse unsaid than unread.
+    currency_note: str = ""
     storage_gb: float = 0.0
     #: True when the stated size is the ACCUMULATED estate rather than
     #: the volume of one run. batch_etl multiplies a per-run figure by
@@ -554,6 +651,14 @@ def extract(description: str) -> Constraints:
         c.budget_monthly_usd = value
         c.stated.add("budget_monthly_usd")
         c.evidence["budget_monthly_usd"] = money.group(0).strip()
+    else:
+        # This reader needs a "$", so "Budget is about Rs 45,000 a month"
+        # matched nothing and the budget was simply gone -- listed back as
+        # an assumption, with every tier's `within_budget` left undecided
+        # and no question asked. Not converting it is right; saying nothing
+        # about it is not, because the person stated the one figure they
+        # most wanted checked and the estimate came back as if they hadn't.
+        c.currency_note = foreign_budget_note(text) or ""
 
     # ── storage / egress ──
     #
