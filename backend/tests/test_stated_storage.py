@@ -320,3 +320,41 @@ def test_uploads_read_as_stored_but_uploading_does_not():
     """
     assert stated_storage_gb("90 TB of uploads") == 92160.0
     assert stated_storage_gb("100 GB upload per day") is None
+
+
+# ── one figure's words must not be read against another ────────────────
+#
+# The windows that decide what a size IS read the text around it. Unclipped
+# they ran straight past the next figure and borrowed its words, which went
+# wrong in both directions at once:
+#
+#   "200 GB stored and 500 GB out"  ->  500, because "stored" sat inside the
+#   egress figure's window, so the egress was taken as storage and max()
+#   preferred it. Storage overstated 2.5x, and the egress figure lost.
+#
+#   "We store 200 GB and send 500 GB of egress a month"  ->  None, because
+#   "egress" reached backwards into the 200's window and vetoed a figure that
+#   was plainly storage.
+#
+# Text past another size, or past a clause boundary, belongs to that other
+# size. Both clips are needed: the figure clip alone still let "stored" --
+# which sits BETWEEN the two numbers -- describe the wrong one.
+
+
+def test_an_egress_figure_beside_a_storage_one_is_not_counted_as_storage():
+    assert stated_storage_gb("200 GB stored and 500 GB out") == 200.0
+    assert stated_storage_gb("about 200 GB of documents and 2 TB of egress") == 200.0
+
+
+def test_a_neighbouring_egress_mention_does_not_veto_a_storage_figure():
+    assert (
+        stated_storage_gb("We store 200 GB and send 500 GB of egress a month") == 200.0
+    )
+
+
+def test_ram_in_an_earlier_clause_still_does_not_reach_the_storage_figure():
+    """The case the two-window split was introduced for, still holding."""
+    assert (
+        stated_storage_gb("4 vCPU / 16 GB RAM, and we keep about 2 TB of history")
+        == 2048.0
+    )

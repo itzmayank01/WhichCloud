@@ -671,6 +671,30 @@ def stated_size_is_retained_total(description: str) -> bool:
     return any(w in text for w in _RETAINED_TOTAL_WORDS)
 
 
+#: A clause boundary between two figures. Clipping at the neighbouring
+#: figure is not enough on its own, because the words BETWEEN two figures
+#: still belong to one of them: in "200 GB stored and 500 GB out", "stored"
+#: sits after the first figure and describes it, yet it was still inside the
+#: backward window of the second -- so the egress was read as storage. The
+#: connective is where one figure's description ends and the next begins.
+_CLAUSE_BREAK = re.compile(r"\b(?:and|or|plus|while|whereas)\b|[,;.]")
+
+
+def _clause_floor(description: str, lower: int, start: int) -> int:
+    """Where this figure's backward window may begin."""
+    segment = description[lower:start]
+    last = None
+    for hit in _CLAUSE_BREAK.finditer(segment):
+        last = hit
+    return lower + last.end() if last else lower
+
+
+def _clause_ceiling(description: str, end: int, upper: int) -> int:
+    """Where this figure's forward window must stop."""
+    hit = _CLAUSE_BREAK.search(description[end:upper])
+    return end + hit.start() if hit else upper
+
+
 def stated_storage_gb(description: str) -> float | None:
     """The stored size a description states outright, in GB, or None.
 
@@ -688,7 +712,24 @@ def stated_storage_gb(description: str) -> float | None:
     description measured in TB fell through to a 50 GB default.
     """
     best: float | None = None
-    for match in _SIZE_RE.finditer(description):
+    # Where the OTHER figures are, so a window can stop at them.
+    #
+    # The windows below read the text around a number to decide what it is.
+    # Unclipped they read straight past the next number and borrow its words,
+    # which went wrong in both directions. "200 GB stored and 500 GB out"
+    # returned 500: "stored" sat inside the wide window of the egress figure,
+    # so the egress was taken as storage and max() preferred it -- storage
+    # overstated two and a half times, and the egress figure lost. "We store
+    # 200 GB and send 500 GB of egress a month" returned None: "egress"
+    # reached backwards into the near window of the 200 and vetoed a
+    # perfectly good figure.
+    #
+    # Text past another size belongs to that size. Clipping at the
+    # neighbours is what makes "a disqualifying word RIGHT AGAINST the
+    # figure" mean what the comment below has always claimed.
+    spans = [(m.start(), m.end()) for m in _SIZE_RE.finditer(description)]
+
+    for index, match in enumerate(_SIZE_RE.finditer(description)):
         try:
             value = float(match.group(1).replace(",", ""))
         except ValueError:
@@ -703,10 +744,23 @@ def stated_storage_gb(description: str) -> float | None:
         # One window for both does not work: at ±60 either way, the RAM in
         # "4 vCPU / 16 GB RAM, and we keep about 2 TB of history" reaches the
         # 2 TB and throws away the one real figure in the sentence.
-        near = description[max(0, match.start() - 22) : match.end() + 26].lower()
-        wide = description[max(0, match.start() - 60) : match.end() + 60].lower()
+        floor = _clause_floor(description, spans[index - 1][1] if index > 0 else 0,
+                              match.start())
+        ceiling = _clause_ceiling(
+            description,
+            match.end(),
+            spans[index + 1][0] if index + 1 < len(spans) else len(description),
+        )
+        near = description[
+            max(floor, match.start() - 22) : min(ceiling, match.end() + 26)
+        ].lower()
+        wide = description[
+            max(floor, match.start() - 60) : min(ceiling, match.end() + 60)
+        ].lower()
         of_something = bool(
-            _OF_SOMETHING.search(description[match.start() : match.end() + 26])
+            _OF_SOMETHING.search(
+                description[match.start() : min(ceiling, match.end() + 26)]
+            )
         )
         # "upload" and "download" name either a transfer or a pile of files,
         # and only the sentence says which. "100 GB upload per day" is
