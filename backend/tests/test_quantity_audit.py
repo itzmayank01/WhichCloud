@@ -101,3 +101,58 @@ def test_the_message_names_what_was_dropped():
     message = describe(found)
     assert "40 virtual machines" in message
     assert describe([]) == ""
+
+
+# ── a figure already claimed by a nearer unit ───────────────────────────
+#
+# "12 TB of event history" is twelve TERABYTES. The auditor also read it as
+# twelve EVENTS, because the gap it allows between a number and a unit (18
+# characters) is wide enough to swallow "tb of" -- so every storage figure
+# doubled as a count of whatever noun followed it. Nothing had read a request
+# count of 12, so the audit reported a dropped quantity and /describe refused
+# to price a perfectly ordinary description. "12 TB of logs" priced fine only
+# because "logs" happens not to be a unit word.
+
+
+def test_a_storage_figure_is_not_also_a_count_of_what_it_holds():
+    from whichcloud.quantity_audit import _matches
+
+    for text, unit in (
+        ("12 tb of events", "events"),
+        ("12 tb of event history", "event"),
+        ("90 tb of user uploads", "users"),
+        ("40 gb of customer records", "customer"),
+    ):
+        assert _matches(text, unit) == [], f"{text!r} still counts {unit!r}"
+
+
+def test_a_rate_before_the_preposition_is_still_claimed():
+    """"5 TB a month of events" is five terabytes, same as "5 TB of events"."""
+    from whichcloud.quantity_audit import _matches
+
+    assert _matches("5 tb a month of events", "events") == []
+
+
+def test_a_modifier_against_its_head_noun_still_counts_the_head():
+    """The rule above must not pre-empt the trailing-unit rule.
+
+    In "12,000 user sessions" the intervening unit is a modifier sitting
+    directly against its head noun, with no preposition -- and that IS twelve
+    thousand sessions.
+    """
+    from whichcloud.quantity_audit import _matches
+
+    assert _matches("12,000 user sessions", "sessions") == [(12000.0, "12,000 user sessions")]
+    assert _matches("40 customer orders", "orders") == [(40.0, "40 customer orders")]
+
+
+def test_ordinary_quantities_are_untouched():
+    from whichcloud.quantity_audit import _matches
+
+    assert _matches("about 30,000 visitors a month", "visitors") == [
+        (30000.0, "30,000 visitors")
+    ]
+    assert _matches("40 virtual machines", "virtual machines") == [
+        (40.0, "40 virtual machines")
+    ]
+    assert _matches("200 gb stored", "gb") == [(200.0, "200 gb")]

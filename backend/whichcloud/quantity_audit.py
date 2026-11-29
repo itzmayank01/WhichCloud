@@ -135,7 +135,7 @@ def _matches(text: str, unit: str) -> list[tuple[float, str]]:
     """
     units = _all_units()
     pattern = (
-        rf"(\d[\d,]*(?:\.\d+)?)\s*({_scale_alternation()})?\b{_GAP}"
+        rf"(\d[\d,]*(?:\.\d+)?)\s*({_scale_alternation()})?\b({_GAP})"
         rf"\b{re.escape(unit)}\b(\s+[a-z]+)?"
     )
     out = []
@@ -143,7 +143,36 @@ def _matches(text: str, unit: str) -> list[tuple[float, str]]:
         raw = match.group(1).replace(",", "")
         if not raw:
             continue
-        following = (match.group(3) or "").strip()
+
+        # A unit between the number and this one, SEPARATED BY A
+        # PREPOSITION, means the figure was already claimed: "12 TB of
+        # events" is twelve terabytes, not twelve events, and "90 TB of user
+        # uploads" is not ninety users. The gap is 18 characters -- wide
+        # enough for "of" plus a short noun -- so without this every storage
+        # figure also registered as a count of whatever word followed it, and
+        # since nothing had read a request count of 12, the auditor reported
+        # a dropped quantity and refused to price a readable description.
+        #
+        # A short run is allowed before the preposition so "5 TB a month of
+        # events" is caught alongside "12 TB of events" -- a rate still
+        # belongs to the unit it is a rate of.
+        #
+        # The preposition is what makes it safe. Requiring one keeps the
+        # compound-noun case intact: in "12,000 user sessions" the intervening
+        # unit is a modifier sitting directly against its head noun, and that
+        # IS twelve thousand sessions -- handled by the trailing-unit rule
+        # below, which this must not pre-empt.
+        between = match.group(3) or ""
+        if any(
+            re.search(
+                rf"\b{re.escape(u)}\b[^.\n;]{{0,12}}?\s(?:of|in|per|across|from|worth)\b",
+                between,
+            )
+            for u in units
+        ):
+            continue
+
+        following = (match.group(4) or "").strip()
         if following in units:
             continue  # modifier, not the head noun
         word = (match.group(2) or "").lower()
