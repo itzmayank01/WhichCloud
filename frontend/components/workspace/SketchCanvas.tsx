@@ -218,6 +218,9 @@ const nodeTypes = {
  * and re-pricing a genuinely different architecture does not restore a layout
  * built for the old one.
  */
+/** Whether the arrangement on screen has reached storage yet. */
+type SaveState = "saving" | "saved" | "error";
+
 const STORE_PREFIX = "whichcloud.sketch.v1";
 
 function layoutKey(cloud: string, nodes: TopoNode[], edges: TopoEdge[]): string {
@@ -276,6 +279,7 @@ function Inner({
   onSelectionChange,
   command,
   onCommandDone,
+  onSaveStateChange,
 }: {
   nodes: TopoNode[];
   edges: TopoEdge[];
@@ -290,6 +294,7 @@ function Inner({
   onSelectionChange?: (selection: Selection | null) => void;
   command?: Command | null;
   onCommandDone?: () => void;
+  onSaveStateChange?: (state: SaveState) => void;
 }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<RFNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
@@ -482,6 +487,11 @@ function Inner({
   useEffect(() => {
     if (nodes.length === 0) return;
     const key = layoutKey(cloud, topoNodes, topoEdges);
+    /* Announce the pending write straight away. The save itself is debounced
+       and silent, which meant the editor's one promise -- that an arrangement
+       survives leaving it -- was invisible: people arranged a diagram, saw no
+       acknowledgement anywhere, and had no reason to believe it was kept. */
+    onSaveStateChange?.("saving");
     const timer = window.setTimeout(() => {
       try {
         window.localStorage.setItem(
@@ -491,13 +501,16 @@ function Inner({
             edges: edges.map((e) => ({ ...e, selected: false })),
           }),
         );
+        onSaveStateChange?.("saved");
       } catch {
         // Quota exceeded, or storage disabled. Losing the save is survivable;
-        // taking the editor down over it is not.
+        // taking the editor down over it is not -- but it must not keep
+        // claiming "Saved" when the write did not happen.
+        onSaveStateChange?.("error");
       }
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [nodes, edges, cloud, topoNodes, topoEdges]);
+  }, [nodes, edges, cloud, topoNodes, topoEdges, onSaveStateChange]);
 
   /* Report what is selected so the workspace can offer a properties panel.
      React Flow tracks selection internally; without lifting it, "select a
@@ -635,6 +648,7 @@ export function SketchCanvas(props: {
   onSelectionChange?: (selection: Selection | null) => void;
   command?: Command | null;
   onCommandDone?: () => void;
+  onSaveStateChange?: (state: SaveState) => void;
 }) {
   return (
     <ReactFlowProvider>
@@ -644,3 +658,4 @@ export function SketchCanvas(props: {
 }
 
 export type { Tool as SketchTool };
+export type { SaveState as SketchSaveState };

@@ -26,6 +26,7 @@ import {
   SketchCanvas,
   type Command as SketchCommand,
   type Selection as SketchSelection,
+  type SketchSaveState,
   type SketchTool,
 } from "@/components/workspace/SketchCanvas";
 import { SketchInspector } from "@/components/workspace/SketchInspector";
@@ -285,6 +286,9 @@ export function WorkspaceView({ name }: { name: string | null }) {
   const [tool, setTool] = useState<SketchTool>("select");
   const [seedToken, setSeedToken] = useState(0);
   const [picked, setPicked] = useState<SketchSelection | null>(null);
+  /* Starts "saved": entering the editor with an untouched diagram has
+     nothing outstanding, and "Saving…" on arrival would be a lie. */
+  const [sketchSave, setSketchSave] = useState<SketchSaveState>("saved");
   const [command, setCommand] = useState<SketchCommand | null>(null);
 
   // Seed only the saved workload text & cloud preference on mount — never restore stale architecture results
@@ -654,6 +658,7 @@ export function WorkspaceView({ name }: { name: string | null }) {
                   onSelectionChange={setPicked}
                   command={command}
                   onCommandDone={() => setCommand(null)}
+                  onSaveStateChange={setSketchSave}
                 />
               </div>
 
@@ -666,6 +671,37 @@ export function WorkspaceView({ name }: { name: string | null }) {
                 <div className="pointer-events-auto flex items-center gap-3 rounded-lg border border-caution/30 bg-caution-wash px-3 py-1.5 shadow-sm">
                   <span className="text-[12.5px] text-caution">
                     Sketch — your changes are not priced.
+                  </span>
+
+                  {/* The arrangement has always survived leaving the editor,
+                      but silently: there was no acknowledgement anywhere, so
+                      the one thing this mode promises was impossible to
+                      believe. It says so now. */}
+                  <span
+                    className="flex items-center gap-1 text-[11.5px] text-caution/80"
+                    aria-live="polite"
+                  >
+                    {sketchSave === "error" ? (
+                      "Could not save — this browser is blocking storage"
+                    ) : sketchSave === "saving" ? (
+                      "Saving…"
+                    ) : (
+                      <>
+                        <svg
+                          viewBox="0 0 24 24"
+                          className="h-3 w-3"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden
+                        >
+                          <path d="M20 6 9 17l-5-5" />
+                        </svg>
+                        Saved to this browser
+                      </>
+                    )}
                   </span>
                   <button
                     type="button"
