@@ -390,6 +390,23 @@ export function CostRail({
 
       {!option ? null : (
         <>
+          {/* ── a figure we could not use ──
+              This was a line inside the collapsed "What was assumed"
+              accordion at the foot of the panel, in 12px grey. The case it
+              exists for is a budget the description states in a currency
+              this tool does not price in: the figure cannot be converted,
+              so it is dropped, and the reader is shown three prices that
+              were never checked against the limit they typed. Folding that
+              away under a heading about assumptions, below the prices it
+              qualifies, told them nothing. It sits against the price now. */}
+          {result?.clarifying_question && (
+            <div className="border-b border-line bg-flag/[0.07] px-4 py-3">
+              <p className="text-[12.5px] leading-relaxed text-ink-2">
+                {result.clarifying_question}
+              </p>
+            </div>
+          )}
+
           {/* ── headline ── */}
           <div className="border-b border-line bg-canvas px-4 py-4">
             {/* The goal is NOT repeated here. It sits in the collapsed brief
@@ -768,11 +785,6 @@ export function CostRail({
                 <p className="text-[12px] leading-relaxed text-ink-2">
                   Guessed, because the description did not say:{" "}
                   {result.assumed.join(", ")}.
-                </p>
-              )}
-              {result.clarifying_question && (
-                <p className="mt-2 text-[12px] leading-relaxed text-ink-2">
-                  {result.clarifying_question}
                 </p>
               )}
               <p className="mt-2 text-[11.5px] leading-relaxed text-ink-3">
