@@ -1252,6 +1252,36 @@ class IncompatibleRequirements(Exception):
         )
 
 
+def _conflict_plan(
+    constraints: Constraints, load: Load, detected: str, evidence: str,
+    violations: list[str],
+) -> Plan:
+    """A refusal that names the two requirements that cannot both hold.
+
+    Shared by the two generators, because the user-visible answer should not
+    depend on which one built the design. Every shape with its own service
+    graph raised IncompatibleRequirements and got this; web_app, which
+    predates the archetypes package and is still built by _spec_for, hit a
+    bare AssertionError in the tier loop instead -- so the same unsatisfiable
+    description answered 400 with the conflict named for four shapes and 500
+    "Internal Server Error" for the fifth.
+    """
+    plan = _withheld_plan(constraints, load, detected, evidence)
+    plan.archetype_note = (
+        f"Recognised as {detected!r}, but two of your requirements "
+        "cannot both hold in one design."
+    )
+    plan.withheld_reason = (
+        f"A {detected} design of this estate "
+        + "; ".join(violations)
+        + ". Pricing is withheld rather than shown for a design that "
+        "fails something you asked for. Relax one of the two -- allow "
+        "the parts that must stay up to be re-architected, or accept "
+        "the downtime a like-for-like move implies."
+    )
+    return plan
+
+
 def _withheld_plan(
     constraints: Constraints, load: Load, detected: str, evidence: str,
     composite_of: list[str] | None = None,
@@ -1575,16 +1605,33 @@ def _fingerprint_kinds(est) -> set[str]:
     return set(fingerprint(SimpleNamespace(estimate=est)))
 
 
-def build(description: str, provider: str = "aws", dsn: str | None = None) -> Plan:
+def build(
+    description: str,
+    provider: str = "aws",
+    dsn: str | None = None,
+    *,
+    archetype: str | None = None,
+) -> Plan:
     """The whole contract, in the order the modules are meant to run.
 
     EXTRACTION is the only step that reads free text, and the only step
     that is not deterministic. Everything below `constraints` is pure
     computation over the object it produces -- which is why `plan_from`
     exists and why the decision layer can be tested without a model.
+
+    `archetype` overrides classification, and exists because the composite
+    refusal ends "or tell us which to cost first". Without a way to say
+    which, that sentence asked the reader for something the API had no
+    field for. Supplied, the named shape is costed from the constraints the
+    whole description yields -- which is what picking one half of a
+    two-workload description means, and is why it has to be the reader's
+    choice rather than ours.
     """
     constraints, meta = llm_extract.extract(description, dsn=dsn)
-    return plan_from(constraints, description, meta, provider=provider, dsn=dsn)
+    return plan_from(
+        constraints, description, meta,
+        archetype=archetype, provider=provider, dsn=dsn,
+    )
 
 
 def plan_from(
@@ -1683,18 +1730,8 @@ def plan_from(
             # requirement to relax is the user's call, not ours -- offering a
             # design that quietly drops one is how a stated requirement
             # becomes a surprise in production.
-            plan = _withheld_plan(constraints, load, detected, evidence)
-            plan.archetype_note = (
-                f"Recognised as {detected!r}, but two of your requirements "
-                "cannot both hold in one design."
-            )
-            plan.withheld_reason = (
-                f"A {detected} design of this estate "
-                + "; ".join(conflict.violations)
-                + ". Pricing is withheld rather than shown for a design that "
-                "fails something you asked for. Relax one of the two -- allow "
-                "the parts that must stay up to be re-architected, or accept "
-                "the downtime a like-for-like move implies."
+            plan = _conflict_plan(
+                constraints, load, detected, evidence, conflict.violations,
             )
         _attach_extraction_meta(plan, meta)
         return plan
@@ -1797,9 +1834,29 @@ def plan_from(
         )
         _check_budget_allocation(spec, verdict.valid)
         if not verdict.valid:
-            raise AssertionError(
-                f"{name} was generated non-compliant: {verdict.violations}"
+            # Not necessarily a defect. "EU data must never leave the EU"
+            # and "we cannot lose a single document edit, ever" are both
+            # readable, and no single-region design satisfies the pair -- so
+            # this fires on a description the engine understood perfectly.
+            #
+            # It was a bare AssertionError, which left plan_from with no
+            # answer and reached the API as a 500 and the words "Internal
+            # Server Error". The same unsatisfiable description got a 400
+            # naming the conflict under every shape that has its own service
+            # graph, because those raise IncompatibleRequirements and are
+            # caught. Only web_app, still built by _spec_for, crashed.
+            #
+            # The cost of refusing here rather than asserting is that a
+            # genuine generator defect now reads as a conflict instead of
+            # halting. That trade is worth taking: the golden totals in
+            # tests/ fail loudly on a generator that stops producing
+            # compliant tiers, and no defect of ours justifies answering a
+            # user with "Internal Server Error".
+            plan = _conflict_plan(
+                constraints, load, detected, evidence, list(verdict.violations),
             )
+            _attach_extraction_meta(plan, meta)
+            return plan
 
         est = estimate(spec, provider, dsn=dsn)
 

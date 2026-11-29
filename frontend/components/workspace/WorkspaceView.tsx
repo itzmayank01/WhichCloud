@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import {
   api,
   money,
+  ApiError,
   CLOUDS,
+  type ArchetypeChoice,
   type CloudId,
   type Option,
   type Recommendation,
@@ -262,6 +264,15 @@ export function WorkspaceView({ name }: { name: string | null }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /* The shapes the service offered when it refused, and which one the reader
+     chose. The pick is stored with the text it was made for: a description
+     covering several workloads is costed one shape at a time, and a shape
+     chosen for one description must not silently apply to the next one they
+     type. */
+  const [choices, setChoices] = useState<ArchetypeChoice[]>([]);
+  const [shape, setShape] = useState<{ id: string; forText: string } | null>(
+    null,
+  );
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
   /* Bumped on every replay press. It is the canvas's React key, so a press
@@ -312,7 +323,10 @@ export function WorkspaceView({ name }: { name: string | null }) {
   // the request body as one. It serialises to a circular structure through its
   // fibre, so the failure surfaced as "Converting circular structure to JSON"
   // rather than as anything to do with clouds.
-  async function ask(overrideCloud?: CloudId | null | unknown) {
+  async function ask(
+    overrideCloud?: CloudId | null | unknown,
+    shapeOverride?: string,
+  ) {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -327,8 +341,16 @@ export function WorkspaceView({ name }: { name: string | null }) {
         ? (overrideCloud as CloudId | null)
         : undefined;
     const provider = (picked === undefined ? cloud : picked) ?? "aws";
+    const chosenShape =
+      typeof shapeOverride === "string"
+        ? shapeOverride
+        : shape && shape.forText === text
+          ? shape.id
+          : null;
+
     setBusy(true);
     setError(null);
+    setChoices([]);
     setResult(null);
     setSelected(null);
     setGeneratedAt(null);
@@ -338,6 +360,7 @@ export function WorkspaceView({ name }: { name: string | null }) {
         {
           description: text,
           provider,
+          ...(chosenShape ? { archetype: chosenShape } : {}),
         },
         controller.signal,
       );
@@ -374,6 +397,10 @@ export function WorkspaceView({ name }: { name: string | null }) {
           ? err.message
           : "Could not price this workload. Please check the backend connection and try again.",
       );
+      // A refusal that names the workloads it found carries them, so the
+      // rail can offer them rather than leaving "tell us which to cost
+      // first" as an instruction with no control under it.
+      setChoices(err instanceof ApiError ? err.choices : []);
     } finally {
       if (!controller.signal.aborted && reqId === reqIdRef.current) {
         setBusy(false);
@@ -611,6 +638,11 @@ export function WorkspaceView({ name }: { name: string | null }) {
           onUseExample={() => setDescription(EXAMPLE)}
           busy={busy}
           error={error}
+          choices={choices}
+          onPickShape={(id) => {
+            setShape({ id, forText: description.trim() || EXAMPLE });
+            void ask(cloud, id);
+          }}
           result={result}
           option={shown}
           // Only under the option it is ABOUT. This sentence explains why

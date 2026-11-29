@@ -88,13 +88,47 @@ def describe(name: str) -> str:
     return ARCHETYPE_LABELS.get(name, name)
 
 
+#: Counted out in words up to the point where a description naming this
+#: many distinct shapes is the real problem, not the wording.
+_COUNT_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+
+
+def _serial(items: list[str]) -> str:
+    """A list a person would read out: "a, b, and c", not "a and b and c"."""
+    if len(items) < 2:
+        return items[0] if items else ""
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
+
 def composite_message(names: list[str]) -> str:
-    """Copy that names BOTH shapes. A refusal that cannot say what it
-    found is barely better than a guess, and here we found rather a
-    lot -- the user needs to know which two things they described."""
-    described = " and ".join(describe(n) for n in names)
+    """Copy that names the shapes found. A refusal that cannot say what it
+    found is barely better than a guess.
+
+    The count was the literal word "two" and the labels were joined with
+    " and ", so a description that matched four shapes refused like this:
+
+        This describes two workloads - a web application and a scheduled
+        batch job and a real-time service and a model-serving endpoint.
+
+    which miscounts in its first three words and then reads like a child
+    listing presents. The number is the useful part of this sentence: it is
+    how the person knows how many descriptions to split theirs into.
+    """
+    seen: list[str] = []
+    for name in names:
+        label = describe(name)
+        if label not in seen:
+            seen.append(label)
+    if len(seen) < 2:
+        return (
+            "This describes more than one workload. Price them separately, "
+            "or tell us which to cost first."
+        )
+    count = _COUNT_WORDS.get(len(seen), str(len(seen)))
     return (
-        f"This describes two workloads — {described}. Price them "
+        f"This describes {count} workloads — {_serial(seen)}. Price them "
         "separately, or tell us which to cost first."
     )
 

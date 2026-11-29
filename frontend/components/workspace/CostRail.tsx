@@ -3,6 +3,7 @@
 import { useState } from "react";
 import {
   money,
+  type ArchetypeChoice,
   type CloudId,
   type LineItem,
   type Node,
@@ -198,6 +199,13 @@ function groupedItems(option: Option, cloud: CloudId) {
  * Nothing is dropped. The same three facts are ranked: what happened, why,
  * and the machine evidence last and quietest.
  */
+/** A list a person would read out: "a, b, and c". */
+function serial(items: string[]): string {
+  if (items.length < 2) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
 function splitRefusal(raw: string) {
   const parenAt = raw.indexOf(" (");
   const head = parenAt > -1 ? raw.slice(0, parenAt) : raw;
@@ -214,8 +222,22 @@ function splitRefusal(raw: string) {
   return { lead, detail, evidence: found ? found[0] : "" };
 }
 
-function PanelError({ text }: { text: string }) {
+function PanelError({
+  text,
+  choices,
+  onPick,
+  busy,
+}: {
+  text: string;
+  /* The shapes the service offered, when it refused a description covering
+     several workloads. Its last sentence is "or tell us which to cost
+     first", and these are what makes that a thing the reader can do. */
+  choices?: ArchetypeChoice[];
+  onPick?: (id: string) => void;
+  busy?: boolean;
+}) {
   const { lead, detail, evidence } = splitRefusal(text);
+  const offer = onPick ? (choices ?? []) : [];
   return (
     <div
       role="status"
@@ -248,6 +270,24 @@ function PanelError({ text }: { text: string }) {
           {evidence}
         </p>
       )}
+      {offer.length > 0 && (
+        <div className="mt-2.5 pl-[22px]">
+          <p className="text-[11.5px] font-medium text-ink-2">Cost which first?</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {offer.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                disabled={busy}
+                onClick={() => onPick?.(c.id)}
+                className="rounded-md border border-line bg-surface px-2 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:bg-sunk disabled:opacity-50"
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -259,6 +299,8 @@ export function CostRail({
   onUseExample,
   busy,
   error,
+  choices,
+  onPickShape,
   result,
   option,
   because,
@@ -274,6 +316,9 @@ export function CostRail({
   onUseExample: () => void;
   busy: boolean;
   error: string | null;
+  /* Set only when the refusal above came with a choice attached. */
+  choices?: ArchetypeChoice[];
+  onPickShape?: (id: string) => void;
   result: Recommendation | null;
   option: Option | null;
   because: string | null;
@@ -384,7 +429,14 @@ export function CostRail({
               </button>
             )}
           </div>
-          {error && <PanelError text={error} />}
+          {error && (
+            <PanelError
+              text={error}
+              choices={choices}
+              onPick={onPickShape}
+              busy={busy}
+            />
+          )}
         </div>
       )}
 
@@ -403,6 +455,32 @@ export function CostRail({
             <div className="border-b border-line bg-flag/[0.07] px-4 py-3">
               <p className="text-[12.5px] leading-relaxed text-ink-2">
                 {result.clarifying_question}
+              </p>
+            </div>
+          )}
+
+          {/* ── what this price does NOT cover ──
+              Only set when the reader chose one workload out of several.
+              The engine refuses a composite description precisely because
+              costing one half and presenting it as the whole is a confident
+              wrong answer; letting them pick one puts that answer back on
+              screen, so it has to carry what it left out. */}
+          {result?.costed_shape && (
+            <div className="border-b border-line bg-flag/[0.07] px-4 py-3">
+              <p className="text-[12.5px] leading-relaxed text-ink-2">
+                <span className="font-semibold text-flag">
+                  Costing {result.costed_shape} only.
+                </span>{" "}
+                {(result.other_shapes ?? []).length > 0 ? (
+                  <>
+                    Your description also covered{" "}
+                    {serial(result.other_shapes ?? [])} — nothing below
+                    includes{" "}
+                    {(result.other_shapes ?? []).length > 1 ? "them" : "it"}.
+                  </>
+                ) : (
+                  <>Your description covered more than this one shape.</>
+                )}
               </p>
             </div>
           )}

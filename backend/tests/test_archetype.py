@@ -897,3 +897,52 @@ def test_an_unclassifiable_prompt_still_withholds():
     assert plan.priced is False
     assert plan.tiers == []
     assert plan.clarifying_questions
+
+
+# ── the refusal has to read like a sentence ──
+#
+# The count was the literal word "two" and the labels were joined with
+# " and ", so the hardest description the product had been given refused
+# with "This describes two workloads - a web application and a scheduled
+# batch job and a real-time service and a model-serving endpoint": wrong in
+# its first three words, to a reader whose next move depends on the number.
+
+def test_the_refusal_counts_the_shapes_it_actually_found():
+    from whichcloud.archetype import composite_message
+
+    msg = composite_message(["web_app", "batch_etl", "realtime", "ml_inference"])
+    assert "four workloads" in msg
+    assert "two workloads" not in msg
+
+
+def test_two_shapes_still_read_as_two():
+    from whichcloud.archetype import composite_message
+
+    assert "two workloads" in composite_message(["web_app", "realtime"])
+
+
+def test_the_shapes_are_listed_not_chained():
+    from whichcloud.archetype import composite_message
+
+    msg = composite_message(["web_app", "batch_etl", "realtime"])
+    assert " and a scheduled batch job and " not in msg
+    assert "a web application, a scheduled batch job, and a real-time service" in msg
+
+
+def test_a_repeated_shape_is_named_once():
+    from whichcloud.archetype import composite_message
+
+    msg = composite_message(["web_app", "web_app"])
+    assert msg.count("a web application") <= 1
+    assert "two workloads" not in msg
+
+
+def test_every_shape_the_classifier_can_return_has_a_name():
+    """A refusal that prints a raw enum name has stopped being copy."""
+    from whichcloud.archetype import ARCHETYPES, ARCHETYPE_LABELS, COMPOSITE, UNKNOWN
+
+    for name in ARCHETYPES:
+        if name in (COMPOSITE, UNKNOWN):
+            continue
+        assert name in ARCHETYPE_LABELS, name
+        assert ARCHETYPE_LABELS[name] != name

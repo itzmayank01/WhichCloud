@@ -490,3 +490,46 @@ def test_an_untitled_save_is_named_from_its_description(client):
     ).json()
     assert body["title"] == "a multi-region shop"
     _anonymous()
+
+
+# ── the withheld reason, said once ──
+
+class _FakePlan:
+    def __init__(self, note, reason):
+        self.archetype_note = note
+        self.withheld_reason = reason
+
+
+def test_an_identical_note_and_reason_are_not_printed_twice():
+    """These two fields carry the same sentence for a composite description.
+
+    The f-string printed it, then printed it again in brackets, so the
+    refusal a user actually met was the same paragraph twice over.
+    """
+    from whichcloud.api import _withheld_detail
+
+    said = "This describes two workloads — a web application and a real-time service."
+    assert _withheld_detail(_FakePlan(said, said)) == said
+
+
+def test_a_reason_that_adds_something_is_kept():
+    from whichcloud.api import _withheld_detail
+
+    detail = _withheld_detail(
+        _FakePlan("Could not classify the workload.", "Pricing is withheld rather than guessed.")
+    )
+    assert "Could not classify the workload." in detail
+    assert "Pricing is withheld rather than guessed." in detail
+
+
+def test_one_empty_field_does_not_leave_stray_brackets():
+    from whichcloud.api import _withheld_detail
+
+    assert _withheld_detail(_FakePlan("", "Pricing is withheld.")) == "Pricing is withheld."
+    assert _withheld_detail(_FakePlan("Two workloads.", "")) == "Two workloads."
+
+
+def test_both_empty_still_says_something():
+    from whichcloud.api import _withheld_detail
+
+    assert _withheld_detail(_FakePlan("", "")).strip()

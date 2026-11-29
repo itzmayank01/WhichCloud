@@ -219,6 +219,13 @@ export type Recommendation = {
   budget_monthly_usd: number | null;
   assumed: string[];
   clarifying_question: string | null;
+  /** Set when the reader chose which of several workloads to cost. The price
+   *  then covers that one shape, and the interface has to say so -- a partial
+   *  estimate that looks complete is the thing the composite refusal exists
+   *  to prevent. */
+  costed_shape?: string | null;
+  /** The other workloads the same description described, in words. */
+  other_shapes?: string[];
   read_by: string | null;
   /** Which cloud these options were priced against. The caller may not have
    *  chosen it -- the description can state a preference, and the default is
@@ -254,13 +261,37 @@ export type Comparison = {
   clouds: Record<string, Option[]>;
 };
 
+/** One shape the service could price, when it is asking which to price.
+ *
+ *  A description covering several workloads is refused rather than costed,
+ *  and the refusal ends "or tell us which to cost first". It carries these
+ *  so that sentence is something the reader can act on, instead of advice
+ *  with no control attached. */
+export type ArchetypeChoice = { id: string; label: string };
+
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Non-empty only on a refusal that is offering a choice. */
+    readonly choices: ArchetypeChoice[] = [],
   ) {
     super(message);
   }
+}
+
+/** The choices off an error body, or none. Hand-checked rather than cast:
+ *  this is a 4xx body, so it is exactly the place not to assume a shape. */
+function errorChoices(body: unknown): ArchetypeChoice[] {
+  const raw = (body as { archetype_choices?: unknown } | null)?.archetype_choices;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((c) => {
+    const id = (c as { id?: unknown } | null)?.id;
+    const label = (c as { label?: unknown } | null)?.label;
+    return typeof id === "string" && typeof label === "string"
+      ? [{ id, label }]
+      : [];
+  });
 }
 
 /** Status 0 means the request never reached the app: DNS, CORS, a suspended
@@ -427,11 +458,13 @@ export async function postJson<T>(
 
   if (!response.ok) {
     if (WAKING.has(response.status)) throw gatewayError(response.status);
-    const detail = await response
-      .json()
-      .then((d) => (typeof d?.detail === "string" ? d.detail : ""))
-      .catch(() => "");
-    throw new ApiError(detail || `POST ${path} failed`, response.status);
+    const body = await response.json().catch(() => null);
+    const detail = typeof body?.detail === "string" ? body.detail : "";
+    throw new ApiError(
+      detail || `POST ${path} failed`,
+      response.status,
+      errorChoices(body),
+    );
   }
   return response.json();
 }
@@ -515,9 +548,13 @@ async function post<T>(
       : { next: { revalidate } }),
   });
   if (!response.ok) {
-    const detail = await response.json().catch(() => ({}));
+    const body = await response.json().catch(() => null);
     if (WAKING.has(response.status)) throw gatewayError(response.status);
-    throw new ApiError(detail.detail ?? `POST ${path} failed`, response.status);
+    throw new ApiError(
+      body?.detail ?? `POST ${path} failed`,
+      response.status,
+      errorChoices(body),
+    );
   }
   return response.json();
 }

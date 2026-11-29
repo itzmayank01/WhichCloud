@@ -606,6 +606,16 @@ class RecommendationOut(BaseModel):
     assumed: list[str] = Field(default_factory=list)
     clarifying_question: str | None = None
     read_by: str | None = None
+    #: Set when the reader chose which workload to cost, because their
+    #: description covered several. Without it this answer is indistinguishable
+    #: from a complete one, which is the exact failure the composite refusal
+    #: exists to prevent: costing one workload and presenting it as the whole.
+    #: Allowing the choice without reporting it would have reintroduced that
+    #: failure through the front door.
+    costed_shape: str | None = None
+    #: The other workloads the same description described, in words, so the
+    #: interface can say what this price does NOT include.
+    other_shapes: list[str] = Field(default_factory=list)
     #: Which cloud these options were priced against. The caller may not have
     #: chosen it -- the description can state a preference, and the default is
     #: AWS -- so the answer has to say which cloud it is describing rather than
@@ -997,6 +1007,16 @@ class RecommendIn(BaseModel):
 class DescribeIn(BaseModel):
     description: str
     reader: Literal["gemini", "groq", "anthropic", "openai"] | None = None
+    #: Which workload to cost, when the description covers several.
+    #:
+    #: A composite description is refused with "Price them separately, or
+    #: tell us which to cost first" -- and until this existed there was no
+    #: way to tell us, so the refusal asked for something the API could not
+    #: accept. Set, it overrides classification: the named shape is costed
+    #: from the constraints the whole description yields. That is an
+    #: approximation, which is exactly why it is the reader's to choose and
+    #: never a default.
+    archetype: str | None = None
     #: Which cloud to price against. Omitted, the description decides -- a
     #: stated preference wins, and failing that AWS. The interface needs to be
     #: able to override that so the same requirement can be compared across
@@ -2004,23 +2024,63 @@ def plan_export_terraform_route(body: PlanExportIn):
     )
 
 
+def _withheld_detail(plan) -> str:
+    """Why nothing was priced, said once.
+
+    The two fields carry the same sentence whenever the reason the workload
+    was withheld IS the archetype note -- a composite description, say --
+    and the f-string printed it twice, the second time in brackets:
+
+        This describes two workloads - a web application and a real-time
+        service. Price them separately, or tell us which to cost first.
+        (This describes two workloads - a web application and a real-time
+        service. Price them separately, or tell us which to cost first.)
+
+    They differ when the archetype was recognised and something else stopped
+    the pricing, and then both halves are worth having.
+    """
+    note = (plan.archetype_note or "").strip()
+    reason = (plan.withheld_reason or "").strip()
+    if reason and reason != note:
+        return f"{note} ({reason})" if note else reason
+    return note or reason or "This workload could not be priced."
+
+
 @app.post("/describe", response_model=RecommendationOut)
-def describe_route(body: DescribeIn) -> RecommendationOut:
+def describe_route(body: DescribeIn) -> RecommendationOut | JSONResponse:
     """Plain English straight through to three priced architectures.
 
     Routes through the archetype planner (plan.py) with budget ladder,
     so no user page reaches the old workload_type sizing.
     """
+    from whichcloud import archetype as archetype_module
     from whichcloud import plan as planning
     from whichcloud.engine import Option
 
     provider = body.provider or "aws"
 
-    plan = planning.build(body.description, provider=provider)
-    if not plan.priced:
+    chosen = (body.archetype or "").strip() or None
+    if chosen is not None and chosen not in archetype_module.ARCHETYPE_LABELS:
         raise HTTPException(
             status_code=400,
-            detail=f"Workload not supported yet: {plan.archetype_note} ({plan.withheld_reason})",
+            detail=f"No workload shape called {chosen!r}.",
+        )
+
+    plan = planning.build(body.description, provider=provider, archetype=chosen)
+    if not plan.priced:
+        # The refusal carries the shapes it found, so "tell us which to cost
+        # first" is a control rather than an instruction with nothing behind
+        # it. HTTPException can only send `detail`, so this is built by hand.
+        return JSONResponse(
+            status_code=400,
+            content={
+                "detail": _withheld_detail(plan),
+                "archetype_choices": [
+                    {"id": name, "label": archetype_module.describe(name)}
+                    for name in plan.composite_of
+                    if name in archetype_module.ARCHETYPE_LABELS
+                ],
+            },
         )
 
     labels = ["Cheapest", "Most reliable", "Most optimized"]
@@ -2046,7 +2106,15 @@ def describe_route(body: DescribeIn) -> RecommendationOut:
 
     region = plan.tiers[0].estimate.region if plan.tiers else "ap-south-1"
     criticality = "HIGH" if plan.constraints.availability_class in ("business_hours", "always_on", "regulated_dr") else "MEDIUM"
-    cheapest_compliant = options[0].label if plan.tiers[0].within_budget(budget) else (options[1].label if len(options) > 1 else options[0].label)
+    # By price, via the one helper that knows what this field means. This was
+    # reimplemented inline, positionally, and asked the wrong question of the
+    # wrong thing: whether tier 1 fits the BUDGET, not which compliant option
+    # is CHEAPEST. On a workload where tier 1 came out dearer than tier 2 it
+    # therefore named an option $344 more expensive as the cheapest one that
+    # meets the brief -- and the helper's own docstring says why ("the tiers
+    # are ordered by posture and a budget ladder can reorder them by cost").
+    # /recommend has called it since it was written; only this path did not.
+    cheapest_compliant = _cheapest_compliant(options)
 
     return RecommendationOut(
         goal=plan.constraints.evidence.get("goal") or f"{plan.archetype} architecture",
@@ -2060,6 +2128,12 @@ def describe_route(body: DescribeIn) -> RecommendationOut:
             for m in getattr(plan.tiers[-1], "modules_omitted", [])
         ],
         sizing_basis=SIZING_BASIS,
+        costed_shape=archetype_module.describe(chosen) if chosen else None,
+        other_shapes=[
+            archetype_module.describe(name)
+            for name in plan.composite_of
+            if chosen and name != chosen
+        ] if chosen else [],
         budget_monthly_usd=float(budget) if budget else None,
         assumed=[str(a.get("field", "")) for a in plan.constraints.assumed_fields()],
         clarifying_question=plan.constraints.currency_note or None,
