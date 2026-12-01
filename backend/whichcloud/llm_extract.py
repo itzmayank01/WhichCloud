@@ -31,6 +31,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -845,6 +847,85 @@ def _drop_foreign_budget(description: str, constraints) -> None:
     constraints.currency_note = note
 
 
+#: One reading per description, however many requests want it at once.
+#:
+#: /terraform opens two effects on mount -- api.describe for the diagram and
+#: api.describeInspectTf for the files -- against the same description. They
+#: fire together, so both missed the cache (nothing is written until the
+#: first one finishes), both called a model, and on a backend running
+#: WEB_CONCURRENCY=1 the second queued behind the first: roughly 10s became
+#: roughly 20s, and one free-tier quota charge became two. The honest "this
+#: can take up to 20s" copy that shipped for it described the symptom.
+#:
+#: The leader extracts; everyone else waits on its Event and then reads the
+#: payload it left behind. Waiters parse that JSON into their OWN Constraints
+#: rather than sharing the leader's object, because Constraints is mutable
+#: and _audit_on_the_way_out writes to it.
+_READING_GUARD = threading.Lock()
+_READING: dict[str, threading.Event] = {}
+#: cache_key -> the raw payload JSON a completed reading produced. Also a
+#: process-local cache in its own right, which matters because the durable
+#: one lives in Postgres and a cold or unreachable database must never stop
+#: an extraction.
+_READINGS: "OrderedDict[str, str]" = OrderedDict()
+_READINGS_MAX = 64
+
+#: Long enough to cover a slow reader plus a failover hop, short enough that
+#: a leader which dies never strands a waiter: on expiry the waiter simply
+#: does its own reading, which is exactly the old behaviour.
+_READING_WAIT_S = 45.0
+
+
+def _remember_reading(key: str, payload_json: str) -> None:
+    with _READING_GUARD:
+        _READINGS[key] = payload_json
+        _READINGS.move_to_end(key)
+        while len(_READINGS) > _READINGS_MAX:
+            _READINGS.popitem(last=False)
+
+
+def _finish_reading(key: str) -> None:
+    """Release the waiters, whether the reading worked or raised."""
+    with _READING_GUARD:
+        waiter = _READING.pop(key, None)
+    if waiter is not None:
+        waiter.set()
+
+
+def _audit_on_the_way_out(description: str, constraints) -> None:
+    """Everything re-derived from the raw text after a reading is obtained.
+
+    Run on the way OUT rather than the way in, and on every path: a row
+    cached before one of these checks existed would otherwise serve its
+    answer forever, to exactly the people who had already asked. Each step
+    is pure over (description, constraints), so re-running one costs nothing
+    and can only tighten the answer.
+
+    It was two copies, one on the cached path and one on the fresh path,
+    nineteen lines each. Keeping them in step was manual, and this codebase
+    has already paid for that habit more than once -- a fix landing in one
+    reader and not its twin is the most repeated bug in it.
+    """
+    _apply_stated_sizes(description, constraints)
+    _drop_foreign_budget(description, constraints)
+    constraints.unparsed_quantities = quantity_audit.audit(description, constraints)
+    if not description:
+        return
+    from whichcloud.availability import classify_availability
+
+    cls, ev = classify_availability(description)
+    if cls != "standard" or constraints.availability_class == "standard":
+        constraints.availability_class = cls
+        if cls in ("business_hours", "always_on", "regulated_dr"):
+            constraints.availability = "high"
+            constraints.stated.add("availability")
+            constraints.evidence["availability"] = ev or f"class:{cls}"
+        if cls == "regulated_dr":
+            constraints.durability = "high"
+            constraints.stated.add("durability")
+            constraints.evidence["durability"] = "regulated_dr"
+
+
 def extract(
     description: str,
     *,
@@ -884,24 +965,7 @@ def extract(
                 # serve a dropped quantity forever, and the audit is pure
                 # over (description, constraints) so re-running it costs
                 # nothing and can only tighten the answer.
-                _apply_stated_sizes(description, constraints)
-                _drop_foreign_budget(description, constraints)
-                constraints.unparsed_quantities = quantity_audit.audit(
-                    description, constraints,
-                )
-                if description:
-                    from whichcloud.availability import classify_availability
-                    cls, ev = classify_availability(description)
-                    if cls != "standard" or constraints.availability_class == "standard":
-                        constraints.availability_class = cls
-                        if cls in ("business_hours", "always_on", "regulated_dr"):
-                            constraints.availability = "high"
-                            constraints.stated.add("availability")
-                            constraints.evidence["availability"] = ev or f"class:{cls}"
-                        if cls == "regulated_dr":
-                            constraints.durability = "high"
-                            constraints.stated.add("durability")
-                            constraints.evidence["durability"] = "regulated_dr"
+                _audit_on_the_way_out(description, constraints)
                 meta.cached = True
                 meta.model = _MODEL
                 meta.reader = f"{PRIMARY_PROVIDER} (cached)"
@@ -918,30 +982,57 @@ def extract(
             "attempted from an unread prompt."
         )
 
+    # ── one reading per description, however many callers want it ──
+    #
+    # Only for use_cache callers: one that asked for a fresh reading means
+    # it, and handing it the reading another request just took would be the
+    # same answer under a different name.
+    lead = False
+    shared: str | None = None
+    waiter: threading.Event | None = None
+    if use_cache:
+        with _READING_GUARD:
+            shared = _READINGS.get(key)
+            if shared is None:
+                waiter = _READING.get(key)
+                if waiter is None:
+                    waiter = threading.Event()
+                    _READING[key] = waiter
+                    lead = True
+        if shared is None and waiter is not None and not lead:
+            waiter.wait(_READING_WAIT_S)
+            with _READING_GUARD:
+                shared = _READINGS.get(key)
+
+    if shared is not None:
+        try:
+            payload = Extraction.model_validate_json(shared)
+            constraints, meta = _to_constraints(payload)
+            _audit_on_the_way_out(description, constraints)
+            meta.model = _MODEL
+            meta.reader = f"{PRIMARY_PROVIDER} (shared)"
+            meta.cached = True
+            return constraints, meta
+        except Exception:
+            pass  # fall through and read it ourselves
+
     try:
         payload, label = _call_with_failover(description)
     except Exception as exc:  # noqa: BLE001
+        if lead:
+            _finish_reading(key)
         if not allow_fallback:
             raise
         return _fallback(description, str(exc)[:200])
 
+    if lead:
+        try:
+            _remember_reading(key, payload.model_dump_json())
+        finally:
+            _finish_reading(key)
+
     constraints, meta = _to_constraints(payload)
-    _apply_stated_sizes(description, constraints)
-    _drop_foreign_budget(description, constraints)
-    constraints.unparsed_quantities = quantity_audit.audit(description, constraints)
-    if description:
-        from whichcloud.availability import classify_availability
-        cls, ev = classify_availability(description)
-        if cls != "standard" or constraints.availability_class == "standard":
-            constraints.availability_class = cls
-            if cls in ("business_hours", "always_on", "regulated_dr"):
-                constraints.availability = "high"
-                constraints.stated.add("availability")
-                constraints.evidence["availability"] = ev or f"class:{cls}"
-            if cls == "regulated_dr":
-                constraints.durability = "high"
-                constraints.stated.add("durability")
-                constraints.evidence["durability"] = "regulated_dr"
+    _audit_on_the_way_out(description, constraints)
     meta.reader, meta.model = label, _MODEL
     # `label` is "groq", "groq#2", "gemini"... -- the provider is the part
     # before the '#', since a second key for the primary is still primary.
