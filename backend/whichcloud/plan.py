@@ -401,14 +401,49 @@ class BudgetMisallocationError(AssertionError):
     """
 
 
-def _vcpu_for(peak_rps: float) -> int:
-    """vCPU per instance, from the rate. Two is the floor, not a default."""
-    return max(2, 2 * math.ceil(peak_rps / (RPS_PER_VCPU * 2)))
+#: Per-instance widths a catalog actually stocks, smallest first. The
+#: planner picks from these instead of inventing a width, because a price
+#: exists for a 16 vCPU machine and not for "a 290 vCPU machine".
+_INSTANCE_VCPU_LADDER = (2, 4, 8, 16, 32, 64)
+
+#: Scale up before scaling out, until the fleet reaches this many boxes.
+#: Past that, hold the width and add boxes instead: wider machines stop
+#: paying for themselves, and one failure takes more capacity with it.
+_SCALE_OUT_ABOVE = 8
 
 
-def _instances_for(peak_rps: float, *, high_availability: bool) -> int:
-    needed = max(1, math.ceil(peak_rps / RPS_PER_VCPU))
-    return max(needed, 2) if high_availability else needed
+def _total_vcpu_for(peak_rps: float) -> int:
+    """Total vCPU the rate needs. Two is the floor, not a default."""
+    return max(2, math.ceil(peak_rps / RPS_PER_VCPU))
+
+
+def _compute_shape_for(
+    peak_rps: float, *, high_availability: bool
+) -> tuple[int, int]:
+    """(instance count, vCPU per instance) for the rate.
+
+    One function returning both, because the two are not independent:
+    they are a width and a count that have to multiply out to the
+    envelope the rate needs. They used to be two functions that each
+    turned peak_rps into the SAME "vCPU needed" figure -- one labelled it
+    a per-instance width, the other an instance count -- and the spec
+    then multiplied them. That squared the envelope: 1,000 rps needs 25
+    vCPU and was provisioned 25 instances x 26 vCPU = 650, and 20,000 rps
+    was provisioned 250,000 vCPU for a 500 vCPU workload. The error grew
+    with the load, so it was invisible at the rates the tests exercise
+    and worst exactly where the bill matters.
+    """
+    total = _total_vcpu_for(peak_rps)
+    width = _INSTANCE_VCPU_LADDER[-1]
+    for candidate in _INSTANCE_VCPU_LADDER:
+        if math.ceil(total / candidate) <= _SCALE_OUT_ABOVE:
+            width = candidate
+            break
+    count = max(1, math.ceil(total / width))
+    # The availability floor buys a second box outright rather than
+    # splitting the envelope: two half-width boxes survive a failure with
+    # half the capacity, which is not what availability=high asked for.
+    return (max(count, 2) if high_availability else count), width
 
 
 WITHHELD_MESSAGE = (
@@ -827,6 +862,7 @@ def _spec_for(
     load: Load,
     region: str,
     instances: int,
+    vcpu_per_instance: int,
     tier_level: int,
     archetype: str = "web_app",
     requires_x86: bool,
@@ -859,7 +895,7 @@ def _spec_for(
     storage = constraints.storage_gb or _default_storage_gb(constraints, load)
     #: Total bytes reaching users, however they get there.
     user_traffic_gb = constraints.egress_gb or _default_egress_gb(constraints, load)
-    vcpu = _vcpu_for(load.peak_rps)
+    vcpu = vcpu_per_instance
 
     db_vcpu, db_memory_gb = _database_size_for(load.tier)
 
@@ -1747,7 +1783,9 @@ def plan_from(
 
     high_availability = constraints.availability == "high"
     durable = constraints.durability == "high"
-    instances = _instances_for(load.peak_rps, high_availability=high_availability)
+    instances, vcpu_per_instance = _compute_shape_for(
+        load.peak_rps, high_availability=high_availability
+    )
     requires_x86 = _requires_x86(description, constraints)
     aws_region = _aws_region(region)
     az_count = 2 if high_availability else 1
@@ -1817,7 +1855,8 @@ def plan_from(
         count = instances
         spec = _spec_for(
             name=name, constraints=constraints, load=load, region=region,
-            instances=count, tier_level=level, archetype=detected,
+            instances=count, vcpu_per_instance=vcpu_per_instance,
+            tier_level=level, archetype=detected,
             requires_x86=requires_x86,
             endpoints=endpoints, posture_resource_count=resource_count,
             topology=topology, flow_logs=flow_logs,

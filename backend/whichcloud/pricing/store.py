@@ -79,9 +79,21 @@ def _find_fallback_compute(query: ComputeQuery, provider: str | None = None, pur
     if query.arch:
         candidates = [p for p in candidates if p.arch == query.arch] or candidates
     if not candidates:
-        candidates = [p for p in _FALLBACK_POINTS if p.provider == prov and p.category == "compute"]
-    if not candidates:
-        candidates = [p for p in _FALLBACK_POINTS if p.category == "compute"]
+        # The requested provider stocks nothing this big in the offline
+        # catalog. Another provider's machine OF THE RIGHT SIZE is a
+        # defensible stand-in for a rough figure; a smaller one never is.
+        candidates = [
+            p for p in _FALLBACK_POINTS
+            if p.category == "compute"
+            and (p.vcpu or 0) >= query.min_vcpu
+            and (p.memory_gb or 0.0) >= query.min_memory_gb
+        ]
+    # Deliberately no further cascade. Dropping the size filter here used
+    # to return the cheapest machine of ANY size, so a 32 vCPU request was
+    # answered with a 2 vCPU / 0.5 GB t4g.nano at $0.0042/hr -- a ~32x
+    # under-price presented with the same confidence as a real quote.
+    # Returning None instead puts the component in estimate.missing, which
+    # is what the caller already knows how to say out loud.
     return sorted(candidates, key=lambda p: p.price_usd)[0] if candidates else None
 
 
@@ -99,14 +111,15 @@ def _find_fallback_database(provider: str, region: str, min_vcpu: int, min_memor
         if arch_matched:
             candidates = arch_matched
     if not candidates:
+        # Same rule as compute: cross the provider line before crossing
+        # the size line, and never cross the size line at all.
         candidates = [
             p for p in _FALLBACK_POINTS
-            if p.provider == provider
-            and p.category == "database"
+            if p.category == "database"
             and (":multi-az" in p.sku if multi_az else ":multi-az" not in p.sku)
+            and (p.vcpu or 0) >= min_vcpu
+            and (p.memory_gb or 0.0) >= min_memory_gb
         ]
-    if not candidates:
-        candidates = [p for p in _FALLBACK_POINTS if p.category == "database"]
     return sorted(candidates, key=lambda p: p.price_usd)[0] if candidates else None
 
 
