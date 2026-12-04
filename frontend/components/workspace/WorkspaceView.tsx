@@ -7,6 +7,7 @@ import {
   api,
   money,
   ApiError,
+  type UpgradePrompt,
   CLOUDS,
   type ArchetypeChoice,
   type CloudId,
@@ -270,6 +271,10 @@ export function WorkspaceView({ name }: { name: string | null }) {
      chosen for one description must not silently apply to the next one they
      type. */
   const [choices, setChoices] = useState<ArchetypeChoice[]>([]);
+  /* A plan limit rather than a problem with the description. Kept apart
+     from `error` because the two need different things under them: one
+     needs a re-word, the other needs an upgrade. */
+  const [upgrade, setUpgrade] = useState<UpgradePrompt | null>(null);
   const [shape, setShape] = useState<{ id: string; forText: string } | null>(
     null,
   );
@@ -350,6 +355,7 @@ export function WorkspaceView({ name }: { name: string | null }) {
 
     setBusy(true);
     setError(null);
+    setUpgrade(null);
     setChoices([]);
     setResult(null);
     setSelected(null);
@@ -401,6 +407,7 @@ export function WorkspaceView({ name }: { name: string | null }) {
       // rail can offer them rather than leaving "tell us which to cost
       // first" as an instruction with no control under it.
       setChoices(err instanceof ApiError ? err.choices : []);
+      setUpgrade(err instanceof ApiError ? (err.upgrade ?? null) : null);
     } finally {
       if (!controller.signal.aborted && reqId === reqIdRef.current) {
         setBusy(false);
@@ -639,6 +646,7 @@ export function WorkspaceView({ name }: { name: string | null }) {
           busy={busy}
           error={error}
           choices={choices}
+          upgrade={upgrade}
           onPickShape={(id) => {
             setShape({ id, forText: description.trim() || EXAMPLE });
             void ask(cloud, id);

@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   money,
   type ArchetypeChoice,
+  type UpgradePrompt,
   type CloudId,
   type LineItem,
   type Node,
@@ -227,6 +229,7 @@ function PanelError({
   choices,
   onPick,
   busy,
+  upgrade,
 }: {
   text: string;
   /* The shapes the service offered, when it refused a description covering
@@ -235,6 +238,11 @@ function PanelError({
   choices?: ArchetypeChoice[];
   onPick?: (id: string) => void;
   busy?: boolean;
+  /* Set only when the service refused on a PLAN LIMIT rather than on the
+     description. A different kind of "no": the workload is fine, the
+     account is out of allowance -- so it gets a way forward instead of a
+     re-word-your-prompt message it cannot act on. */
+  upgrade?: UpgradePrompt | null;
 }) {
   const { lead, detail, evidence } = splitRefusal(text);
   const offer = onPick ? (choices ?? []) : [];
@@ -270,6 +278,19 @@ function PanelError({
           {evidence}
         </p>
       )}
+      {upgrade && (
+        <div className="mt-2.5 pl-[22px]">
+          <Link
+            href={upgrade.upgrade_url}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11.5px] font-semibold text-canvas transition-opacity hover:opacity-90"
+          >
+            Upgrade to {upgrade.plan_name}
+          </Link>
+          <p className="mt-1.5 text-[11px] text-ink-3">
+            Your allowance resets at the start of next month.
+          </p>
+        </div>
+      )}
       {offer.length > 0 && (
         <div className="mt-2.5 pl-[22px]">
           <p className="text-[11.5px] font-medium text-ink-2">Cost which first?</p>
@@ -301,6 +322,7 @@ export function CostRail({
   error,
   choices,
   onPickShape,
+  upgrade,
   result,
   option,
   because,
@@ -319,6 +341,7 @@ export function CostRail({
   /* Set only when the refusal above came with a choice attached. */
   choices?: ArchetypeChoice[];
   onPickShape?: (id: string) => void;
+  upgrade?: UpgradePrompt | null;
   result: Recommendation | null;
   option: Option | null;
   because: string | null;
@@ -435,6 +458,7 @@ export function CostRail({
               choices={choices}
               onPick={onPickShape}
               busy={busy}
+              upgrade={upgrade}
             />
           )}
         </div>

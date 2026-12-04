@@ -1114,6 +1114,7 @@ def health() -> dict:
     from .architecture.readers import configured, configured_sources
     from .connections import aws as _aws_conn
     from .pricing import cache as price_cache
+    from . import billing_store, payments
 
     try:
         rows = store.stats()
@@ -1139,6 +1140,23 @@ def health() -> dict:
         "price_cache": price_cache.STATS.as_dict(),
         "iac_multi_env": "operational",
         "aws_connect_account_id": _aws_conn.our_account_id() or None,
+        # BILLING READINESS, said out loud rather than discovered.
+        #
+        # `storage_durable` false means subscriptions are on the SQLite
+        # fallback, which on an ephemeral disk is lost at the next restart
+        # and silently reverts paid plans to free. `gateways` false means
+        # that gateway's key or webhook secret is unset, so checkout will
+        # refuse. Both are legitimate states for a deployment that is not
+        # charging yet -- which is exactly why they belong in /health
+        # instead of being found out by a customer.
+        "billing": {
+            "storage_durable": billing_store.durable(),
+            "storage": billing_store.backend_name(),
+            "gateways": {
+                name: gw.available() for name, gw in payments.gateways().items()
+            },
+            "currencies": payments.available_currencies(),
+        },
     }
 
 
