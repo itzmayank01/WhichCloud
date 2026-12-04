@@ -17,6 +17,7 @@ import json
 import os
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -613,3 +614,173 @@ def test_an_unsigned_webhook_never_reaches_the_store():
     )
     assert resp.status_code in (400, 503)
     assert billing_store.event_count() == before
+
+
+# ------------------------------------------------- checkout failure paths
+#
+# None of these touch the network. The point is that a gateway saying no, or
+# not answering at all, produces a typed error with a readable message --
+# not an unhandled exception that becomes a 500 and tells the person
+# nothing. A checkout that fails obscurely is a checkout nobody completes.
+
+
+def _checkout_request(**over):
+    base = dict(
+        user_id=USER, plan_id="pro", currency="usd",
+        amount_minor=2900, plan_name="Pro Engineer",
+        success_url="https://app.example/ok", cancel_url="https://app.example/no",
+    )
+    base.update(over)
+    return payments.CheckoutRequest(**base)
+
+
+def test_stripe_declining_a_checkout_is_a_typed_error(stripe_gw, monkeypatch):
+    def refuse(*_a, **_k):
+        return httpx.Response(
+            status_code=400,
+            json={"error": {"message": "Invalid API Key provided: sk_test_***"}},
+            request=httpx.Request("POST", "https://api.stripe.com"),
+        )
+
+    monkeypatch.setattr(httpx, "post", refuse)
+    with pytest.raises(payments.GatewayError) as caught:
+        stripe_gw.create_checkout(_checkout_request())
+    assert "Invalid API Key" in str(caught.value)
+
+
+def test_an_unreachable_stripe_is_a_typed_error(stripe_gw, monkeypatch):
+    def boom(*_a, **_k):
+        raise httpx.ConnectError("no route to host")
+
+    monkeypatch.setattr(httpx, "post", boom)
+    with pytest.raises(payments.GatewayError, match="could not reach Stripe"):
+        stripe_gw.create_checkout(_checkout_request())
+
+
+def test_a_stripe_session_without_a_url_is_refused(stripe_gw, monkeypatch):
+    """A 200 with no `url` would otherwise redirect the browser to ""."""
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda *_a, **_k: httpx.Response(
+            200, json={"id": "cs_1"},
+            request=httpx.Request("POST", "https://api.stripe.com"),
+        ),
+    )
+    with pytest.raises(payments.GatewayError, match="no checkout URL"):
+        stripe_gw.create_checkout(_checkout_request())
+
+
+def test_stripe_is_told_the_price_from_plans_not_from_the_request(
+    stripe_gw, monkeypatch
+):
+    """The amount on the wire must be the one this module computed."""
+    seen: dict = {}
+
+    def capture(url, **kwargs):
+        seen.update(dict(kwargs.get("data") or []))
+        return httpx.Response(
+            200, json={"id": "cs_1", "url": "https://checkout.stripe.com/x"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", capture)
+    plan = plans.get_plan("team")
+    stripe_gw.create_checkout(
+        _checkout_request(
+            plan_id="team", amount_minor=plan.price_minor("usd"), plan_name=plan.name
+        )
+    )
+    assert seen["line_items[0][price_data][unit_amount]"] == "9900"
+    # The Clerk user id has to survive to the webhook, on BOTH objects: a
+    # renewal carries the subscription's metadata, not the session's.
+    assert seen["client_reference_id"] == USER
+    assert seen["subscription_data[metadata][user_id]"] == USER
+    assert seen["subscription_data[metadata][plan_id]"] == "team"
+
+
+def test_a_repeated_checkout_click_reuses_one_session(stripe_gw, monkeypatch):
+    """Double-clicking Upgrade must not create two subscriptions."""
+    keys: list[str] = []
+
+    def capture(url, **kwargs):
+        keys.append((kwargs.get("headers") or {}).get("Idempotency-Key", ""))
+        return httpx.Response(
+            200, json={"id": "cs_1", "url": "https://checkout.stripe.com/x"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", capture)
+    stripe_gw.create_checkout(_checkout_request())
+    stripe_gw.create_checkout(_checkout_request())
+    assert keys[0] == keys[1] != ""
+
+
+def test_an_annual_checkout_asks_for_a_yearly_interval(stripe_gw, monkeypatch):
+    seen: dict = {}
+
+    def capture(url, **kwargs):
+        seen.update(dict(kwargs.get("data") or []))
+        return httpx.Response(
+            200, json={"id": "cs_1", "url": "https://checkout.stripe.com/x"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", capture)
+    stripe_gw.create_checkout(_checkout_request(annual=True))
+    assert seen["line_items[0][price_data][recurring][interval]"] == "year"
+
+
+def test_razorpay_reuses_a_plan_it_already_created(razorpay_gw, monkeypatch):
+    """Razorpay needs a Plan object before a Subscription; creating a new
+    one per checkout would litter the account and lose the price history."""
+    posts: list[str] = []
+
+    def fake(url, **kwargs):
+        posts.append(url)
+        payload = (
+            {"id": "plan_rzp_1"} if url.endswith("/plans")
+            else {"id": "sub_rzp_1", "short_url": "https://rzp.io/i/abc"}
+        )
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake)
+    req = _checkout_request(currency="inr", amount_minor=249_000)
+    first = razorpay_gw.create_checkout(req)
+    second = razorpay_gw.create_checkout(req)
+    assert first.url == second.url == "https://rzp.io/i/abc"
+    assert sum(1 for u in posts if u.endswith("/plans")) == 1, "created a second plan"
+
+
+def test_changing_a_price_creates_a_new_razorpay_plan(razorpay_gw, monkeypatch):
+    """The amount is in the cache key on purpose: otherwise a price change
+    in plans.py would keep charging the old one forever."""
+    created: list[int] = []
+
+    def fake(url, **kwargs):
+        if url.endswith("/plans"):
+            created.append((kwargs["json"]["item"])["amount"])
+            return httpx.Response(
+                200, json={"id": f"plan_{len(created)}"},
+                request=httpx.Request("POST", url),
+            )
+        return httpx.Response(
+            200, json={"id": "sub_1", "short_url": "https://rzp.io/i/abc"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", fake)
+    razorpay_gw.create_checkout(_checkout_request(currency="inr", amount_minor=249_000))
+    razorpay_gw.create_checkout(_checkout_request(currency="inr", amount_minor=299_000))
+    assert created == [249_000, 299_000]
+
+
+def test_razorpay_declining_is_a_typed_error(razorpay_gw, monkeypatch):
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda url, **_k: httpx.Response(
+            401, json={"error": {"description": "Authentication failed"}},
+            request=httpx.Request("POST", url),
+        ),
+    )
+    with pytest.raises(payments.GatewayError, match="Authentication failed"):
+        razorpay_gw.create_checkout(_checkout_request(currency="inr"))
