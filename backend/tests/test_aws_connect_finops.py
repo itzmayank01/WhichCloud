@@ -68,7 +68,9 @@ def test_access_denied_explanation_includes_actionable_diagnostics(monkeypatch):
     assert "get-caller-identity" in msg
 
 
-def test_multi_user_connect_verify_me_and_strict_finops_isolation(monkeypatch):
+def test_multi_user_connect_verify_me_and_strict_finops_isolation(
+    monkeypatch, everyone_on_a_paid_plan
+):
     _OWNER_EXTERNAL_IDS.clear()
     aws_live.invalidate_cache()
 

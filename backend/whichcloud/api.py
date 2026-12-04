@@ -49,6 +49,7 @@ from .knowledge import Technique, load_techniques
 from .pricing import store
 from .pricing.models import REGIONS
 from .auth import current_owner, finops_owner
+from . import entitlements, plans
 from .requirements import Requirement
 
 @contextlib.asynccontextmanager
@@ -1678,7 +1679,9 @@ def export_architecture_route(body: ArchitectureIn):
 
 @app.post("/architecture/save")
 def save_architecture_route(
-    body: SaveArchitectureIn, owner: str = Depends(current_owner)
+    body: SaveArchitectureIn,
+    owner: str = Depends(current_owner),
+    ctx: entitlements.PlanContext = Depends(entitlements.plan_context),
 ) -> dict:
     """Keep an architecture so it can be reopened rather than re-described.
 
@@ -1688,6 +1691,19 @@ def save_architecture_route(
     """
     if not body.description.strip():
         raise HTTPException(400, "description is empty")
+
+    # PROJECTS HUB CAP. `/pricing` sells "3 saved projects" on Free and
+    # "up to 25" on Pro; both were unlimited. Counted here rather than in
+    # entitlements.py because the count lives in the pricing store, which
+    # that module deliberately does not import.
+    try:
+        existing = len(store.list_architectures(owner))
+    except Exception:
+        # Cannot count -> do not refuse. A storage blip must not look like
+        # a billing limit, and the cap is not a safety property.
+        existing = 0
+    else:
+        entitlements.check_count(ctx, "saved_projects", existing, "saved projects")
 
     title = body.title.strip() or body.description.strip()[:60]
     try:
@@ -1736,7 +1752,10 @@ def delete_architecture_route(
 
 
 @app.post("/audit")
-async def audit_route(file: UploadFile = File(...)) -> dict:
+async def audit_route(
+    file: UploadFile = File(...),
+    ctx: entitlements.PlanContext = Depends(entitlements.plan_context),
+) -> dict:
     """P3 AUDIT: a billing export in, a waste report out.
 
     The PRD's third product. `backend/audit/` is an internal scorecard
@@ -1749,9 +1768,31 @@ async def audit_route(file: UploadFile = File(...)) -> dict:
     """
     from .billing_audit import BillingParseError, audit as run_audit
 
+    # SIZE CEILING COMES FROM THE PLAN. Was a flat 25 MB for everyone,
+    # while `/pricing` advertised 50 MB on Pro and 200 MB on Team -- so
+    # the paid tiers were capped BELOW what they were sold.
+    allowance_mb = ctx.entitlements.bill_audit_mb
+    if allowance_mb <= 0:
+        raise HTTPException(
+            402,
+            {
+                "detail": (
+                    f"The bill audit is not included in the {ctx.plan.name} "
+                    "plan."
+                ),
+                "upgrade_to": "pro",
+                "upgrade_url": "/pricing",
+                "plan_name": plans.get_plan("pro").name,
+            },
+        )
+
     raw = await file.read()
-    if len(raw) > 25 * 1024 * 1024:
-        raise HTTPException(413, "Billing export is larger than 25 MB.")
+    if len(raw) > allowance_mb * 1024 * 1024:
+        raise HTTPException(
+            413,
+            f"Billing export is larger than {allowance_mb} MB, "
+            f"the limit on the {ctx.plan.name} plan.",
+        )
     try:
         content = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -2047,7 +2088,10 @@ def _withheld_detail(plan) -> str:
 
 
 @app.post("/describe", response_model=RecommendationOut)
-def describe_route(body: DescribeIn) -> RecommendationOut | JSONResponse:
+def describe_route(
+    body: DescribeIn,
+    ctx: entitlements.PlanContext = Depends(entitlements.optional_plan_context),
+) -> RecommendationOut | JSONResponse:
     """Plain English straight through to three priced architectures.
 
     Routes through the archetype planner (plan.py) with budget ladder,
@@ -2066,7 +2110,24 @@ def describe_route(body: DescribeIn) -> RecommendationOut | JSONResponse:
             detail=f"No workload shape called {chosen!r}.",
         )
 
-    plan = planning.build(body.description, provider=provider, archetype=chosen)
+    # PLAN GATE. Before the planner runs, not after: the LLM read and the
+    # catalog lookups are the expensive part, and a caller over quota should
+    # not get to spend them. `chosen` is checked only when the caller named
+    # a shape -- when they did not, the engine's own classification decides,
+    # and gating on a guess would refuse people for what they did not ask.
+    if chosen is not None:
+        entitlements.check_archetype(ctx, chosen)
+
+    # The unit is returned automatically unless `keep()` is reached, so a
+    # planner crash or a withheld price costs nobody one of three monthly
+    # estimates. See entitlements.QuotaGuard.
+    with entitlements.consume_quota(
+        ctx, entitlements.ESTIMATES, "estimates_per_month", "architecture estimates"
+    ) as quota:
+        plan = planning.build(body.description, provider=provider, archetype=chosen)
+        if plan.priced:
+            # Only a priced answer costs a unit. A refusal is not a product.
+            quota.keep()
     if not plan.priced:
         # The refusal carries the shapes it found, so "tell us which to cost
         # first" is a control rather than an instruction with nothing behind
@@ -2214,8 +2275,19 @@ def advise_route(body: AdviseIn) -> dict:
 
 
 @app.post("/describe/export.tf")
-def describe_export_terraform_route(body: DescribeExportIn):
-    """One option from `/describe`, as a downloadable Terraform project."""
+def describe_export_terraform_route(
+    body: DescribeExportIn,
+    ctx: entitlements.PlanContext = Depends(
+        entitlements.require_feature(
+            "terraform_zip", "The full production Terraform export"
+        )
+    ),
+):
+    """One option from `/describe`, as a downloadable Terraform project.
+
+    Gated: `/pricing` sells the single-file preview on Free and the full
+    module ZIP from Pro up, and until now both tiers got the ZIP.
+    """
     from fastapi.responses import Response
 
     from . import terraform_export, terraform_export_azure, terraform_export_gcp
@@ -2788,6 +2860,13 @@ def connections_me(owner: str = Depends(finops_owner)):
 
 @app.post("/api/connections/setup")
 def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)):
+    # NOT where the cloud-account cap belongs, deliberately. This route
+    # hands back instructions -- the trust policy to paste, the External ID
+    # to use -- and creates nothing. Someone on the free plan should be able
+    # to read what connecting would involve before deciding to pay for it,
+    # and this route's own code already says a missing database "is not a
+    # reason to refuse to show instructions". The cap is enforced in
+    # `connection_verify` below, which is what actually stores a connection.
     p = body.provider.lower()
     cfg = dict(body.config)
     external_id = ""
@@ -2897,9 +2976,35 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
 
 
 @app.post("/api/connections/verify")
-def connection_verify(body: ConnectionVerifyIn, owner: str = Depends(finops_owner)):
+def connection_verify(
+    body: ConnectionVerifyIn,
+    owner: str = Depends(finops_owner),
+    ctx: entitlements.PlanContext = Depends(entitlements.plan_context),
+):
     p = body.provider.lower()
     creds = dict(body.credentials)
+
+    # CLOUD ACCOUNT CAP, enforced here because this is the route that stores
+    # a connection. `/pricing` sells 0 live accounts on Free, 1 on Pro and 5
+    # on Team, and every tier could previously connect any number.
+    #
+    # Counted by provider already connected, so re-verifying a provider the
+    # caller already has is not a new account -- otherwise fixing a broken
+    # AWS role would be refused for being over a limit it does not cross.
+    try:
+        connected = {
+            str(row.get("provider") or "")
+            for row in store.list_connections(owner)
+        }
+    except Exception:
+        # Cannot count -> do not refuse. A storage blip must not read as a
+        # billing limit, and the cap is a commercial rule, not a safety one.
+        connected = set()
+    else:
+        if p not in connected:
+            entitlements.check_count(
+                ctx, "cloud_accounts", len(connected), "connected cloud accounts"
+            )
 
     if p == "aws":
         from whichcloud.connections import aws as conn_aws
@@ -3741,5 +3846,11 @@ def finops_reports(
 # Include Router for Project P74: Infrastructure-as-Code Multi-Environment Deployment
 from . import iac_api
 app.include_router(iac_api.router)
+
+# Billing: the catalog, checkout, two gateway webhooks, cancellation. Its own
+# module because the webhook handlers' security contract -- raw body, verify,
+# claim, then act -- should be readable without scrolling past the planner.
+from . import billing_api
+app.include_router(billing_api.router)
 
 

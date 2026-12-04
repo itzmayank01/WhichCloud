@@ -269,15 +269,68 @@ export type Comparison = {
  *  with no control attached. */
 export type ArchetypeChoice = { id: string; label: string };
 
+/** What a 402 carries: which plan would lift the limit that was hit.
+ *
+ *  The backend sends this as a nested object rather than a string, because
+ *  "you are over a limit" is only useful next to "and this plan is not".
+ *  A caller that shows `message` alone is correct but unhelpful. */
+export interface UpgradePrompt {
+  detail: string;
+  upgrade_to: string;
+  upgrade_url: string;
+  plan_name: string;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     /** Non-empty only on a refusal that is offering a choice. */
     readonly choices: ArchetypeChoice[] = [],
+    /** Set only on 402: the plan limit that stopped this request. */
+    readonly upgrade?: UpgradePrompt,
   ) {
     super(message);
   }
+
+  /** True when paying would fix this. Distinct from 403, which never is. */
+  get needsUpgrade(): boolean {
+    return this.status === PAYMENT_REQUIRED;
+  }
+}
+
+/** A plan limit, not a permission error and not a bug. Kept as a named
+ *  constant because `402` on its own at a call site reads like a typo. */
+export const PAYMENT_REQUIRED = 402;
+
+/** The upgrade prompt off an error body, or undefined.
+ *
+ *  Hand-checked like `errorChoices`: this is a 4xx body and therefore
+ *  exactly the place not to trust a shape. A 402 whose detail is a plain
+ *  string (an older backend, or a limit raised somewhere that has not been
+ *  converted yet) returns undefined rather than a half-built object. */
+function errorUpgrade(body: unknown): UpgradePrompt | undefined {
+  const d = (body as { detail?: unknown } | null)?.detail;
+  if (!d || typeof d !== "object") return undefined;
+  const o = d as Record<string, unknown>;
+  if (typeof o.upgrade_to !== "string") return undefined;
+  return {
+    detail: typeof o.detail === "string" ? o.detail : "This needs a higher plan.",
+    upgrade_to: o.upgrade_to,
+    upgrade_url: typeof o.upgrade_url === "string" ? o.upgrade_url : "/pricing",
+    plan_name: typeof o.plan_name === "string" ? o.plan_name : o.upgrade_to,
+  };
+}
+
+/** The human-readable message off an error body, string or nested. */
+function errorMessage(body: unknown, fallback: string): string {
+  const d = (body as { detail?: unknown } | null)?.detail;
+  if (typeof d === "string" && d) return d;
+  if (d && typeof d === "object") {
+    const nested = (d as Record<string, unknown>).detail;
+    if (typeof nested === "string" && nested) return nested;
+  }
+  return fallback;
 }
 
 /** The choices off an error body, or none. Hand-checked rather than cast:
@@ -459,11 +512,11 @@ export async function postJson<T>(
   if (!response.ok) {
     if (WAKING.has(response.status)) throw gatewayError(response.status);
     const body = await response.json().catch(() => null);
-    const detail = typeof body?.detail === "string" ? body.detail : "";
     throw new ApiError(
-      detail || `POST ${path} failed`,
+      errorMessage(body, `POST ${path} failed`),
       response.status,
       errorChoices(body),
+      errorUpgrade(body),
     );
   }
   return response.json();
@@ -483,15 +536,18 @@ async function get<T>(
        which discarded the `detail` FastAPI sends -- so a 501 saying which
        provider is unimplemented, or a 403 saying why access was refused,
        reached the user as a path and a number. */
-    const detail = await response
-      .json()
-      .then((d) => (typeof d?.detail === "string" ? d.detail : ""))
-      .catch(() => "");
+    const errorBody = await response.json().catch(() => null);
+    const detail = errorMessage(errorBody, "");
     /* A gateway status carries the platform's HTML, not the app's JSON, so
        there is no detail to quote -- the old fallback showed "GET /path
        failed" to someone who asked for a price. */
     if (WAKING.has(response.status)) throw gatewayError(response.status);
-    throw new ApiError(detail || `GET ${path} failed`, response.status);
+    throw new ApiError(
+      detail || `GET ${path} failed`,
+      response.status,
+      [],
+      errorUpgrade(errorBody),
+    );
   }
   return response.json();
 }
@@ -551,12 +607,101 @@ async function post<T>(
     const body = await response.json().catch(() => null);
     if (WAKING.has(response.status)) throw gatewayError(response.status);
     throw new ApiError(
-      body?.detail ?? `POST ${path} failed`,
+      // Was `body?.detail ?? ...`, which rendered a 402's nested detail
+      // object as the literal string "[object Object]" on screen.
+      errorMessage(body, `POST ${path} failed`),
       response.status,
       errorChoices(body),
+      errorUpgrade(body),
     );
   }
   return response.json();
+}
+
+/** ------------------------------------------------------------- billing ---
+ *
+ *  Mirrors `backend/whichcloud/billing_api.py`. Prices arrive in MINOR units
+ *  (cents, paise) and are formatted at the edge: a float here would turn
+ *  ₹2,490.00 into 2489.9999999999995 on some tier eventually, and a price is
+ *  the last thing that should be approximately right. */
+export interface BillingPlan {
+  id: string;
+  name: string;
+  badge: string;
+  tagline: string;
+  checkout_allowed: boolean;
+  price: {
+    usd: { monthly_cents: number; annual_cents_per_month: number };
+    inr: { monthly_paise: number; annual_paise_per_month: number };
+  };
+  limits: {
+    estimates_per_month: string;
+    cloud_accounts: string;
+    saved_projects: string;
+    bill_audit_mb: number;
+    archetypes: string[];
+  };
+  features: {
+    terraform_zip: boolean;
+    iac_environments: boolean;
+    team_workspaces: boolean;
+    scheduled_reports: boolean;
+    support: string;
+  };
+}
+
+export interface BillingCatalog {
+  plans: BillingPlan[];
+  /** Currencies this deployment can actually charge in. Empty when no
+   *  gateway is configured -- the toggle must not offer INR and then 503. */
+  currencies: string[];
+  gateways: Record<string, boolean>;
+}
+
+export interface BillingMe {
+  plan_id: string;
+  plan_name: string;
+  status: string;
+  period_end: number;
+  gateway: string;
+  cancellable: boolean;
+  usage: {
+    estimates: {
+      used: number;
+      limit: number | null;
+      unlimited: boolean;
+      remaining: number | null;
+      window: string;
+    };
+  };
+  limits: Record<string, number>;
+  features: Record<string, boolean>;
+  /** False on the SQLite fallback, where a restart loses subscriptions. */
+  storage_durable: boolean;
+}
+
+export interface BillingCheckout {
+  url: string;
+  gateway: string;
+  reference: string;
+  plan_id: string;
+  /** Always false: the plan is granted by the signed webhook, not by this
+   *  response, so nothing should unlock optimistically on redirect. */
+  granted: boolean;
+}
+
+/** A minor-unit price as text. `usd` 2900 -> "$29", `inr` 249000 -> "₹2,490".
+ *
+ *  Drops the decimals when they are zero, because "$29.00/mo" on a pricing
+ *  page reads like a form field rather than a price. */
+export function formatMinor(minor: number, currency: string): string {
+  const major = minor / 100;
+  const symbol = currency === "inr" ? "\u20B9" : "$";
+  const whole = Number.isInteger(major);
+  return symbol + major.toLocaleString("en-US", {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
 }
 
 /** Tiers arrive in reading order; the union keeps the renderer honest. */
@@ -915,6 +1060,36 @@ export const api = {
 
   describe: (body: Record<string, unknown>, signal?: AbortSignal) =>
     post<Recommendation>("/describe", body, undefined, undefined, signal),
+
+  // ---------------------------------------------------------------- billing
+  //
+  // The catalog is served from the backend rather than restated here. It
+  // used to live only in this app as page copy, which is how `/pricing` came
+  // to advertise four tiers of limits that nothing enforced -- the numbers
+  // and the rules could not drift because there were no rules.
+
+  /** The plan catalog, prices, and which gateways this deployment can use. */
+  billingPlans: () => get<BillingCatalog>("/billing/plans", 0),
+
+  /** The signed-in caller's plan, usage and remaining allowance. */
+  billingMe: (token: string) => get<BillingMe>("/billing/me", 0, token),
+
+  /** Start a hosted checkout. Returns the URL to send the browser to.
+   *
+   *  No amount is sent: the price comes from the backend's own catalog, so
+   *  there is nothing here for a tampered request to change. */
+  billingCheckout: (
+    body: { plan_id: string; currency: string; annual: boolean },
+    token: string,
+  ) => postJson<BillingCheckout>("/billing/checkout", body, { token }),
+
+  /** Cancel at period end. Access continues until the paid period runs out. */
+  billingCancel: (token: string) =>
+    postJson<{ status: string; access_until: number; detail: string }>(
+      "/billing/cancel",
+      {},
+      { token },
+    ),
 
   architecture: (body: Record<string, unknown>) =>
     post<ArchitectureView>("/architecture", body),

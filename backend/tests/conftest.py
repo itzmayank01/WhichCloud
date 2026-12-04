@@ -70,3 +70,96 @@ def llm(monkeypatch):
             f"extractor is reachable but failed on a probe call, which is a "
             f"regression rather than a capacity problem: {type(exc).__name__}: {exc}"
         ) from exc
+
+
+@pytest.fixture(autouse=True)
+def _billing_store_in_tmp(monkeypatch, tmp_path):
+    """Keep billing state out of the repo and out of other tests.
+
+    `billing_store` writes a SQLite file next to the package when no
+    Postgres is configured. Without this, running the suite would leave a
+    `whichcloud_billing.db` in the working tree and -- worse -- let one
+    test's quota consumption decide another test's outcome.
+    """
+    from whichcloud import billing_store
+
+    monkeypatch.setattr(billing_store, "DSN", "")
+    monkeypatch.setattr(
+        billing_store, "_SQLITE_FILE", str(tmp_path / "billing.db")
+    )
+    monkeypatch.setattr(billing_store, "_backend", None)
+    yield
+    monkeypatch.setattr(billing_store, "_backend", None)
+
+
+@pytest.fixture
+def paid_caller():
+    """Act as a signed-in caller whose plan allows everything.
+
+    Most of this suite tests the ENGINE through HTTP routes, and those
+    routes are now plan-gated: the full Terraform export needs Pro, and
+    costing a non-web_app shape needs a paid plan. A test about planner
+    output should not also be a test about billing, so it borrows an
+    entitled identity and asserts the thing it came to assert.
+
+    Deliberately NOT autouse. A route's gate is only proven by a test
+    that does not have this fixture, so turning it on globally would
+    quietly delete the evidence that any gate works -- which is why
+    `test_billing.py` never uses it.
+    """
+    from whichcloud import entitlements, plans
+    from whichcloud.api import app
+    from whichcloud.auth import current_owner, finops_owner
+
+    ctx = entitlements.PlanContext(
+        user_id="test_paid_user",
+        plan_id="enterprise",
+        entitlements=plans.entitlements_for("enterprise"),
+        status="active",
+    )
+    app.dependency_overrides[current_owner] = lambda: ctx.user_id
+    app.dependency_overrides[finops_owner] = lambda: ctx.user_id
+    # `require_feature(...)` builds a fresh function per call, but each one
+    # resolves its context through `plan_context`, so overriding that one
+    # dependency covers every gate derived from it.
+    app.dependency_overrides[entitlements.plan_context] = lambda: ctx
+    app.dependency_overrides[entitlements.optional_plan_context] = lambda: ctx
+    yield ctx
+    for dep in (
+        current_owner, finops_owner,
+        entitlements.plan_context, entitlements.optional_plan_context,
+    ):
+        app.dependency_overrides.pop(dep, None)
+
+
+@pytest.fixture
+def everyone_on_a_paid_plan(monkeypatch):
+    """Give every caller a paid plan WITHOUT changing who they are.
+
+    `paid_caller` overrides the identity dependencies, which is wrong for a
+    multi-tenant test: those exist precisely to prove that Alice's request
+    does not see Bob's data, and pinning both to one user id would delete
+    the thing under test.
+
+    So this patches only the subscription lookup. Identity still comes from
+    the token, `entitlements` still runs its real resolution over the row,
+    and each caller independently resolves to a plan whose limits do not
+    get in the way of what the test came to check.
+    """
+    import time
+
+    from whichcloud import billing_store
+
+    def paid(user_id: str):
+        return {
+            "user_id": user_id,
+            "plan_id": "team",
+            "gateway": "stripe",
+            "gateway_customer_id": "",
+            "gateway_subscription_id": "",
+            "status": "active",
+            "period_end": int(time.time()) + 30 * 86400,
+        }
+
+    monkeypatch.setattr(billing_store, "get_subscription", paid)
+    return paid

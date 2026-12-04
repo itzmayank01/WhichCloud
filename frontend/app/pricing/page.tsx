@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Icon } from "@iconify/react";
 import { useAuth } from "@clerk/nextjs";
-import { money } from "@/lib/api";
+import { ApiError, api, formatMinor, money } from "@/lib/api";
+import type { BillingCatalog } from "@/lib/api";
 import { TerraformLogo } from "@/components/Logo";
 
 interface PlanTier {
@@ -195,8 +197,97 @@ const FAQS = [
 ];
 
 export default function PricingPage() {
-  const { isSignedIn } = useAuth();
+  const { isSignedIn, getToken } = useAuth();
+  const router = useRouter();
   const [annual, setAnnual] = useState(true);
+
+  /** USD goes to Stripe, INR to Razorpay. The toggle only appears when the
+   *  backend says both gateways are configured -- offering a currency this
+   *  deployment cannot charge in would send someone to a 503. */
+  const [currency, setCurrency] = useState<"usd" | "inr">("usd");
+  const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
+  const [busyPlan, setBusyPlan] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string>("");
+
+  useEffect(() => {
+    let live = true;
+    api
+      .billingPlans()
+      .then((c) => {
+        if (!live) return;
+        setCatalog(c);
+        // Default to whatever this deployment can actually take. If only
+        // Razorpay is configured, showing dollars would be a lie.
+        if (!c.currencies.includes("usd") && c.currencies.includes("inr")) {
+          setCurrency("inr");
+        }
+      })
+      // A catalog that will not load is not worth blocking the page for:
+      // the copy below still describes the plans, it just cannot transact.
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const canCharge = (catalog?.currencies ?? []).includes(currency);
+  const showCurrencyToggle = (catalog?.currencies ?? []).length > 1;
+
+  /** Price for a plan in the chosen currency, from the backend catalog.
+   *  Falls back to the page's own USD numbers only when the catalog has not
+   *  loaded, so the two cannot silently disagree once it has. */
+  const priceFor = useCallback(
+    (planId: string, fallbackMonthly: number, fallbackAnnual: number): string => {
+      const fromApi = catalog?.plans.find((p) => p.id === planId);
+      if (fromApi) {
+        const bucket = currency === "inr" ? fromApi.price.inr : fromApi.price.usd;
+        const minor = annual
+          ? (bucket as { annual_paise_per_month?: number; annual_cents_per_month?: number })
+              .annual_paise_per_month ??
+            (bucket as { annual_cents_per_month?: number }).annual_cents_per_month ??
+            0
+          : (bucket as { monthly_paise?: number; monthly_cents?: number }).monthly_paise ??
+            (bucket as { monthly_cents?: number }).monthly_cents ??
+            0;
+        return formatMinor(minor, currency);
+      }
+      return formatMinor((annual ? fallbackAnnual : fallbackMonthly) * 100, "usd");
+    },
+    [catalog, currency, annual],
+  );
+
+  const startCheckout = useCallback(
+    async (planId: string) => {
+      setCheckoutError("");
+      if (!isSignedIn) {
+        router.push(`/sign-in?redirect_url=/pricing`);
+        return;
+      }
+      setBusyPlan(planId);
+      try {
+        const token = await getToken();
+        if (!token) throw new Error("Your session expired. Please sign in again.");
+        const session = await api.billingCheckout(
+          { plan_id: planId, currency, annual },
+          token,
+        );
+        // Hand off to the gateway's own hosted page. Nothing is unlocked
+        // here: the plan is granted by the signed webhook, which is why
+        // `session.granted` is always false.
+        window.location.assign(session.url);
+      } catch (err) {
+        setCheckoutError(
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Could not start checkout.",
+        );
+        setBusyPlan(null);
+      }
+    },
+    [annual, currency, getToken, isSignedIn, router],
+  );
 
   // ROI Calculator state
   const [monthlySpend, setMonthlySpend] = useState<number>(4500);
@@ -254,6 +345,62 @@ export default function PricingPage() {
               </span>
             </div>
           </div>
+
+          {/* Currency. Only rendered when more than one gateway is live --
+              a toggle that leads to a 503 is worse than no toggle. */}
+          {showCurrencyToggle && (
+            <div className="mt-6 flex items-center justify-center gap-2">
+              <div
+                className="inline-flex rounded-lg border border-line bg-surface p-1"
+                role="group"
+                aria-label="Billing currency"
+              >
+                {(["usd", "inr"] as const)
+                  .filter((c) => catalog?.currencies.includes(c))
+                  .map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCurrency(c)}
+                      aria-pressed={currency === c}
+                      className={`rounded-md px-3.5 py-1.5 text-[13.5px] font-semibold transition-colors ${
+                        currency === c
+                          ? "bg-accent text-canvas"
+                          : "text-ink-2 hover:text-ink"
+                      }`}
+                    >
+                      {c === "usd" ? "USD $" : "INR \u20B9"}
+                    </button>
+                  ))}
+              </div>
+              <span className="text-[12.5px] text-ink-3">
+                {currency === "inr"
+                  ? "Cards, UPI & netbanking via Razorpay"
+                  : "Cards via Stripe"}
+              </span>
+            </div>
+          )}
+
+          {/* A deployment with no payment keys set should say so here rather
+              than let someone press a button that cannot work. */}
+          {catalog && catalog.currencies.length === 0 && (
+            <p className="mx-auto mt-6 max-w-lg rounded-lg border border-line bg-surface px-4 py-2.5 text-[13px] text-ink-2">
+              Online checkout is not enabled on this deployment yet. Email{" "}
+              <a className="text-accent underline" href="mailto:sales@whichcloud.com">
+                sales@whichcloud.com
+              </a>{" "}
+              to set a plan up.
+            </p>
+          )}
+
+          {checkoutError && (
+            <p
+              role="alert"
+              className="mx-auto mt-5 max-w-lg rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-[13px] text-red-400"
+            >
+              {checkoutError}
+            </p>
+          )}
         </div>
       </section>
 
@@ -261,7 +408,14 @@ export default function PricingPage() {
       <section className="px-6 pb-24">
         <div className="mx-auto grid max-w-6xl gap-8 lg:grid-cols-4">
           {PLANS.map((plan) => {
-            const price = annual ? plan.annualPricePerMonth : plan.monthlyPrice;
+            const price = priceFor(
+              plan.id,
+              plan.monthlyPrice,
+              plan.annualPricePerMonth,
+            );
+            const selfServe =
+              catalog?.plans.find((p) => p.id === plan.id)?.checkout_allowed ??
+              (plan.monthlyPrice > 0 && plan.id !== "enterprise");
 
             return (
               <div
@@ -287,7 +441,7 @@ export default function PricingPage() {
                   {/* Price */}
                   <div className="mt-6 flex items-baseline gap-1.5 border-b border-line pb-6">
                     <span className="font-mono text-[36px] font-bold tracking-tight text-ink">
-                      ${price}
+                      {price}
                     </span>
                     <span className="text-[14px] text-ink-3">
                       {plan.monthlyPrice === 0 ? "forever" : "/month"}
@@ -333,18 +487,43 @@ export default function PricingPage() {
 
                 {/* CTA Button */}
                 <div className="mt-8 pt-4">
-                  <Link
-                    href={plan.ctaHref}
-                    className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 ${
-                      plan.popular
-                        ? "bg-accent text-canvas shadow-md hover:opacity-95 active:scale-[.98]"
-                        : "border border-line bg-surface text-ink hover:bg-sunk active:scale-[.98]"
-                    }`}
-                  >
-                    {plan.ctaText}
-                  </Link>
+                  {selfServe ? (
+                    <button
+                      type="button"
+                      onClick={() => startCheckout(plan.id)}
+                      disabled={busyPlan !== null || !canCharge}
+                      className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-55 ${
+                        plan.popular
+                          ? "bg-accent text-canvas shadow-md hover:opacity-95 active:scale-[.98]"
+                          : "border border-line bg-surface text-ink hover:bg-sunk active:scale-[.98]"
+                      }`}
+                    >
+                      {busyPlan === plan.id
+                        ? "Opening checkout\u2026"
+                        : !canCharge
+                          ? "Checkout unavailable"
+                          : isSignedIn
+                            ? plan.ctaText
+                            : `Sign in to ${plan.ctaText.toLowerCase()}`}
+                    </button>
+                  ) : (
+                    <Link
+                      href={plan.ctaHref}
+                      className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 ${
+                        plan.popular
+                          ? "bg-accent text-canvas shadow-md hover:opacity-95 active:scale-[.98]"
+                          : "border border-line bg-surface text-ink hover:bg-sunk active:scale-[.98]"
+                      }`}
+                    >
+                      {plan.ctaText}
+                    </Link>
+                  )}
                   <p className="mt-2 text-center text-[11.5px] text-ink-3">
-                    {plan.monthlyPrice === 0 ? "No credit card required" : "30-day money-back guarantee"}
+                    {plan.monthlyPrice === 0
+                      ? "No credit card required"
+                      : selfServe
+                        ? `Cancel anytime \u00b7 ${currency === "inr" ? "UPI, cards & netbanking" : "Secure card payment"}`
+                        : "Custom contract & invoicing"}
                   </p>
                 </div>
               </div>

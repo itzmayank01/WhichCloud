@@ -30,6 +30,21 @@ from .iac_models import (
 
 router = APIRouter(prefix="/api/iac", tags=["IaC Multi-Environment Deployment"])
 
+#: NOT plan-gated, deliberately, though `/pricing` sells the Multi-Environment
+#: IaC Studio as a Team feature.
+#:
+#: These routes authenticate with `X-API-Key` and have their own role model
+#: (viewer/devops/admin), not a Clerk session. A plan gate here would demand a
+#: Clerk token that an API-key caller does not have and cannot get, so it
+#: would not restrict the feature -- it would break every caller of it.
+#:
+#: Enforcing the studio entitlement properly means deciding what a plan means
+#: for an API key: issuing keys per account and resolving the plan from the
+#: key. That is a design question, not an oversight -- so the entitlement is
+#: listed in `plans.Entitlements.NOT_YET_BUILT` and this subsystem is left on
+#: its own role model until that decision is made. It is NOT enforced
+#: anywhere today; see that tuple rather than trusting this comment.
+
 
 class AuthContext:
     def __init__(self, actor: str, role: str):

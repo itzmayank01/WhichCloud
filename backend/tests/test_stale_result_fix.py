@@ -46,7 +46,7 @@ def test_workload_cache_key_includes_all_dimensions():
     )
 
 
-def test_two_different_workloads_produce_different_describe_and_terraform():
+def test_two_different_workloads_produce_different_describe_and_terraform(paid_caller):
     client = TestClient(app)
 
     r_desc_a = client.post("/describe", json={"description": WORKLOAD_A, "provider": "aws"})
@@ -80,7 +80,7 @@ def test_two_different_workloads_produce_different_describe_and_terraform():
     assert tf_a["files"]["main.tf"] != tf_b["files"]["main.tf"]
 
 
-def test_export_zip_differs_between_workloads():
+def test_export_zip_differs_between_workloads(paid_caller):
     client = TestClient(app)
 
     z_a = client.post(

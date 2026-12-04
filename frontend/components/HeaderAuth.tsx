@@ -38,6 +38,7 @@ import {
   useAuth,
 } from "@clerk/nextjs";
 import Link from "next/link";
+import { Icon } from "@iconify/react";
 
 const HAS_CLERK_KEY = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 
@@ -70,7 +71,19 @@ function ClerkHeaderAuth() {
         >
           Workspace
         </Link>
-        <UserButton />
+        {/* "Plan & billing" belongs in the account menu rather than the
+            header bar: it is looked for deliberately, not clicked in
+            passing, and the bar is already full enough that the Projects
+            link hides below `sm`. */}
+        <UserButton>
+          <UserButton.MenuItems>
+            <UserButton.Link
+              label="Plan & billing"
+              labelIcon={<Icon icon="ph:credit-card" className="text-[15px]" />}
+              href="/account"
+            />
+          </UserButton.MenuItems>
+        </UserButton>
       </div>
     );
   }

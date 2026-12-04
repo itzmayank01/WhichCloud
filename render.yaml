@@ -36,6 +36,36 @@ services:
         sync: false
       - key: CLERK_AUTHORIZED_PARTIES
         sync: false
+      # ---- Billing: Stripe (USD) and Razorpay (INR) -------------------
+      #
+      # Each gateway needs BOTH an API key and a webhook secret before it
+      # will do anything. That is enforced, not advisory: a deployment with
+      # a key but no webhook secret could take money and never grant the
+      # plan, so `available()` reports False and checkout refuses outright
+      # rather than charging someone for nothing.
+      #
+      # Leaving all of these unset is a supported state -- the catalog and
+      # the pricing page still render, the currency toggle hides itself,
+      # and checkout returns 503 with a message naming what is missing.
+      #
+      # Point each gateway's webhook at:
+      #   https://<this-service>/billing/webhook/stripe
+      #   https://<this-service>/billing/webhook/razorpay
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      # Where checkout sends the browser back to. The app's own origin --
+      # never read from the request, which would make checkout an open
+      # redirect.
+      - key: WHICHCLOUD_APP_URL
+        sync: false
       # The deployed frontend's origin(s), comma separated. Set once the
       # Vercel domain is known -- see DEPLOY.md step 4.
       - key: WHICHCLOUD_ALLOWED_ORIGINS

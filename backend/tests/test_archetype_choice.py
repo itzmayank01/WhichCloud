@@ -72,7 +72,7 @@ def test_a_shape_nobody_offers_is_rejected():
     assert "not_a_shape" in r.json()["detail"]
 
 
-def test_the_chosen_shape_reaches_the_planner(monkeypatch):
+def test_the_chosen_shape_reaches_the_planner(paid_caller, monkeypatch):
     seen = {}
 
     def fake_build(description, provider="aws", dsn=None, *, archetype=None):
