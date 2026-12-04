@@ -70,13 +70,31 @@ export default function AccountPage() {
   }, [getToken]);
 
   useEffect(() => {
-    if (!isLoaded) return;
-    if (!isSignedIn) {
-      setLoading(false);
-      return;
-    }
+    // Only a signed-in visitor has anything to fetch. The signed-out case
+    // does not clear `loading` here -- it is simply not consulted below,
+    // which keeps this effect from setting state it does not need to.
+    if (!isLoaded || !isSignedIn) return;
+    // Fetching on mount is the case the rule cannot distinguish: `load` is
+    // async, so nothing is set during this effect's own run, and the plan
+    // has to come from the server because the client is not allowed to
+    // decide it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [isLoaded, isSignedIn, load]);
+
+  /** Clerk decides `isLoaded`, and nothing here can make it true.
+   *
+   *  If its script is blocked, offline, or having an outage, the skeleton
+   *  below would otherwise animate forever -- a page that looks like it is
+   *  working on something when it has given up. Bound the wait and say so
+   *  instead. Ten seconds is long enough that a slow connection is not
+   *  accused of being broken. */
+  const [clerkStalled, setClerkStalled] = useState(false);
+  useEffect(() => {
+    if (isLoaded) return;
+    const timer = setTimeout(() => setClerkStalled(true), 10_000);
+    return () => clearTimeout(timer);
+  }, [isLoaded]);
 
   const cancel = useCallback(async () => {
     setCancelling(true);
@@ -99,7 +117,30 @@ export default function AccountPage() {
     }
   }, [getToken, load]);
 
-  if (!isLoaded || loading) {
+  // Placed below every hook: an early return above `cancel`'s
+  // useCallback would skip a hook on exactly the render this branch
+  // exists to handle, and React would throw instead of showing it.
+  if (!isLoaded && clerkStalled) {
+    return (
+      <main className="mx-auto max-w-3xl px-6 py-20 text-center">
+        <h1 className="text-[26px] font-semibold tracking-tight">Your account</h1>
+        <p className="mx-auto mt-3 max-w-md text-[15px] leading-relaxed text-ink-2">
+          The sign-in service is not responding, so we cannot tell whether you
+          are signed in. Your plan and billing are unaffected &mdash; this page
+          just cannot read them right now.
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="mt-6 rounded-xl border border-line px-5 py-2.5 text-[14.5px] font-medium text-ink-2 hover:text-ink"
+        >
+          Try again
+        </button>
+      </main>
+    );
+  }
+
+  if (!isLoaded || (isSignedIn && loading)) {
     return (
       <main className="mx-auto max-w-3xl px-6 py-20">
         <div className="h-7 w-44 animate-pulse rounded bg-sunk" />
