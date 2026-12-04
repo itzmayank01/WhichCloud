@@ -311,6 +311,23 @@ def cheapest_compute(
 
     sql += " ORDER BY price_usd ASC LIMIT 1"
 
+    # Read-through, same contract as get_price. This is the query the
+    # docstring above calls the hot path and it was the one lookup of the
+    # five NOT cached: three tiers, each sizing compute, the upper two
+    # looping as they grow into the budget, every iteration asking Postgres
+    # for a machine it has already been told about. The cache module's own
+    # notes measured where that ends up -- /compare did not finish in 240s
+    # against Neon -- and concluded "the query count is the problem, not any
+    # single query".
+    cache_key = cache.key(
+        "compute", provider or "any", query.region, query.min_vcpu,
+        query.min_memory_gb, query.exclude_burstable, query.arch or "any",
+        purchase,
+    )
+    hit = cache.get(cache_key)
+    if hit is not None:
+        return None if hit == _CACHED_ABSENT else _from_cached(hit)
+
     try:
         with connect(dsn) as conn, conn.cursor() as cur:
             cur.execute(sql, params)
@@ -318,9 +335,11 @@ def cheapest_compute(
         pt = _to_point(row) if row else None
         if pt is None:
             pt = _find_fallback_compute(query, provider, purchase)
-        return pt
     except Exception:
-        return _find_fallback_compute(query, provider, purchase)
+        pt = _find_fallback_compute(query, provider, purchase)
+
+    cache.put(cache_key, _to_cached(pt) if pt else _CACHED_ABSENT)
+    return pt
 
 
 def get_price(
@@ -443,6 +462,14 @@ def cheapest_database(
           {arch_clause}
         ORDER BY price_usd ASC LIMIT 1
     """
+    cache_key = cache.key(
+        "db", provider, region, min_vcpu, min_memory_gb, multi_az,
+        arch or "any", commitment,
+    )
+    hit = cache.get(cache_key)
+    if hit is not None:
+        return None if hit == _CACHED_ABSENT else _from_cached(hit)
+
     try:
         with connect(dsn) as conn, conn.cursor() as cur:
             cur.execute(
@@ -459,9 +486,11 @@ def cheapest_database(
         pt = _to_point(row) if row else None
         if pt is None:
             pt = _find_fallback_database(provider, region, min_vcpu, min_memory_gb, multi_az, arch)
-        return pt
     except Exception:
-        return _find_fallback_database(provider, region, min_vcpu, min_memory_gb, multi_az, arch)
+        pt = _find_fallback_database(provider, region, min_vcpu, min_memory_gb, multi_az, arch)
+
+    cache.put(cache_key, _to_cached(pt) if pt else _CACHED_ABSENT)
+    return pt
 
 
 def cheapest_compute_like(
@@ -502,6 +531,14 @@ def cheapest_compute_like(
     params: tuple = (provider, region, category, min_vcpu, min_memory_gb)
     if committed:
         params = params + (purchase,)
+
+    cache_key = cache.key(
+        "like", provider, region, category, min_vcpu, min_memory_gb, purchase,
+    )
+    hit = cache.get(cache_key)
+    if hit is not None:
+        return None if hit == _CACHED_ABSENT else _from_cached(hit)
+
     try:
         with connect(dsn) as conn, conn.cursor() as cur:
             cur.execute(sql, params)
@@ -511,20 +548,38 @@ def cheapest_compute_like(
             # complete; the line simply stays on-demand, which the basis summary
             # then reports honestly rather than implying a discount that is not
             # on offer.
-            return cheapest_compute_like(
+            # Cached under the committed key too: the on-demand point IS
+            # the answer to "cheapest committed node at this size" when no
+            # committed row exists, and leaving the committed key unwritten
+            # would send every later ask back to Postgres for the same
+            # absent SKU -- the case get_price's absent-sentinel exists for.
+            pt = cheapest_compute_like(
                 provider, region, category, min_vcpu, min_memory_gb, dsn
             )
+            cache.put(cache_key, _to_cached(pt) if pt else _CACHED_ABSENT)
+            return pt
         pt = _to_point(row) if row else None
         if pt is None:
             pt = _find_fallback_category(provider, region, category)
-        return pt
     except Exception:
+        # Deliberately NOT the fallback catalog, unlike its neighbours: this
+        # returned None before and that difference is not mine to change
+        # here. Not cached either -- a connection failure is a fact about
+        # now, not about the catalog.
         return None
+
+    cache.put(cache_key, _to_cached(pt) if pt else _CACHED_ABSENT)
+    return pt
 
 
 def cheapest_in_category(
     provider: str, region: str, category: str, dsn: str | None = None
 ) -> PricePoint | None:
+    cache_key = cache.key("cat", provider, region, category)
+    hit = cache.get(cache_key)
+    if hit is not None:
+        return None if hit == _CACHED_ABSENT else _from_cached(hit)
+
     try:
         with connect(dsn) as conn, conn.cursor() as cur:
             cur.execute(
@@ -537,9 +592,11 @@ def cheapest_in_category(
         pt = _to_point(row) if row else None
         if pt is None:
             pt = _find_fallback_category(provider, region, category)
-        return pt
     except Exception:
-        return _find_fallback_category(provider, region, category)
+        pt = _find_fallback_category(provider, region, category)
+
+    cache.put(cache_key, _to_cached(pt) if pt else _CACHED_ABSENT)
+    return pt
 
 
 def priced_regions(dsn: str | None = None) -> set[str]:
