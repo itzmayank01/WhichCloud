@@ -38,7 +38,21 @@ from typing import Any
 _SQLITE_FILE = os.path.join(os.path.dirname(__file__), "..", "whichcloud_billing.db")
 _lock = threading.RLock()
 
-DSN = os.getenv("WHICHCLOUD_DSN", "")
+#: The same database the price catalog uses, and deliberately the same
+#: constant rather than a second `os.getenv` call.
+#:
+#: This started as `os.getenv("WHICHCLOUD_DSN", "")` -- no default, on the
+#: reasoning that production must set it explicitly. The effect locally was
+#: the opposite of careful: with Postgres running and fully populated,
+#: billing silently used the SQLite fallback anyway, because only this
+#: module had decided there was no database. `/health` then reported
+#: `storage_durable: false` on a machine whose database was up.
+#:
+#: Importing it keeps one answer to "which database is this". A deployment
+#: that forgets WHICHCLOUD_DSN still fails over to SQLite -- it just fails
+#: over after trying, the way every other store here does, instead of
+#: never looking.
+from .pricing.store import DSN
 
 #: Resolved once, on first use. None means "SQLite". Cached because the
 #: alternative is a failed TCP connect on every entitlement check, which
