@@ -452,6 +452,9 @@ export function FinOpsResourcesView({
         resource_id: confirmModal.resource.id,
         region: confirmModal.resource.region,
         dry_run: isDryRun,
+        // Without this the route cannot tell a sample row from a real one,
+        // and resolves the caller's own credentials either way.
+        account_id: accountId,
       }, token ?? undefined);
 
       if (res.ok) {

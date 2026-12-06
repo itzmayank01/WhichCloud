@@ -93,15 +93,61 @@ export function CostReportView({
   const [hoveredDateIdx, setHoveredDateIdx] = useState<number | null>(null);
   const [hoveredPieSlice, setHoveredPieSlice] = useState<string | null>(null);
 
-  // Load saved budget or default based on connected cloud provider
+  /* Month-end projection, extrapolated from how much of the month has
+     actually elapsed.
+
+     This tile read `provider === "aws" ? 25.48 : total * 1.08` with a
+     badge of `"On track" : "-2.4%"` -- a literal $25.48 for every AWS
+     account whatever it spends, and for everyone else a number 8% ABOVE
+     the accrued figure wearing a label claiming it was 2.4% below. Both
+     halves were fixed text: the badge never moved, so it agreed with the
+     amount beside it only by accident.
+
+     Straight-line run rate is the simplest projection that is actually a
+     projection -- spend so far, over the fraction of the month gone. */
+  const forecastMonthEnd = (() => {
+    if (!data?.total_accrued_usd) return 0;
+    // A trailing-6-month report is not a month to date, so projecting it
+    // would be meaningless -- report the period total unchanged.
+    if (dateBin.toLowerCase() === "monthly") return data.total_accrued_usd;
+    const now = new Date();
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const elapsed = Math.max(1, now.getDate());
+    return (data.total_accrued_usd / elapsed) * daysInMonth;
+  })();
+
+  /* The accrual and the previous figure cover the SAME span -- both are
+     period-to-date -- so that ratio is the only like-for-like comparison
+     available. Comparing the month-end projection straight against
+     `previous_accrued_usd` instead rendered "+329.8%" seven days into the
+     month: a full month of spend measured against a week of it, which is
+     the calendar talking, not the bill. */
+  const forecastChangePct =
+    data?.previous_accrued_usd && data.total_accrued_usd
+      ? ((data.total_accrued_usd - data.previous_accrued_usd) / data.previous_accrued_usd) * 100
+      : null;
+
+  /* Budget the user set, else one derived from what they actually spend.
+     The default was `provider === "aws" ? 50 : 45000` -- two constants with
+     no relationship to the account being shown. $45,000 against a $1,012
+     bill renders "2% Used" and a budget line far off the top of the chart,
+     which says nothing about whether this account is on track; $50 against
+     any real AWS bill renders a permanently blown budget.
+
+     Derived from the month-end PROJECTION rather than the accrual so far,
+     because a budget is a figure for the whole month: 120% of a 7-day
+     accrual is a $274 envelope sitting beside a $1,012 forecast, which
+     reads as already blown when the account is in fact on plan. */
   const storageKey = `whichcloud_budget_${provider}_${accountId}`;
-  const [budgetTarget] = useState<number>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) return parseFloat(saved) || 50.0;
-    }
-    return provider === "aws" ? 50.0 : 45000.0;
+  const [savedBudget] = useState<number | null>(() => {
+    if (typeof window === "undefined") return null;
+    const saved = localStorage.getItem(storageKey);
+    if (!saved) return null;
+    const parsed = parseFloat(saved);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   });
+  const budgetTarget =
+    savedBudget ?? (forecastMonthEnd ? Math.round(forecastMonthEnd * 1.2) : 0);
 
   useEffect(() => {
     let mounted = true;
@@ -297,14 +343,22 @@ export function CostReportView({
         <div className="rounded-xl border border-line bg-surface p-4 shadow-2xs">
           <div className="flex items-center justify-between text-[12px] font-medium text-ink-3">
             <span>Forecasted Month-End</span>
-            <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-[11px] font-bold text-emerald-500">
-              {provider === "aws" ? "On track" : "-2.4%"}
+            <span
+              className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                forecastChangePct === null
+                  ? "bg-ink-3/10 text-ink-3"
+                  : forecastChangePct > 0
+                    ? "bg-rose-500/10 text-rose-500"
+                    : "bg-emerald-500/10 text-emerald-500"
+              }`}
+            >
+              {forecastChangePct === null
+                ? "No prior month"
+                : `${forecastChangePct > 0 ? "+" : ""}${forecastChangePct.toFixed(1)}%`}
             </span>
           </div>
-          <div className="mt-1 font-mono text-[22px] font-bold text-emerald-500">
-            {provider === "aws"
-              ? formatCurrency(25.48, currency, 2)
-              : formatCurrency(data.total_accrued_usd * 1.08, currency, 2)}
+          <div className="mt-1 font-mono text-[22px] font-bold text-ink">
+            {formatCurrency(forecastMonthEnd, currency, 2)}
           </div>
         </div>
 

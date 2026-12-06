@@ -1342,6 +1342,10 @@ export const api = {
     resource_id: string;
     region?: string;
     dry_run?: boolean;
+    /** Required in practice: the route refuses `"demo"` so a sample row
+     *  cannot aim a real Stop or Terminate at the caller's own account.
+     *  Omitting it sends the action through as if it were a real one. */
+    account_id?: string;
   }, token?: string) =>
     post<{ ok: boolean; message: string; command?: string; output?: string; dry_run?: boolean }>(
       "/api/finops/resources/action",

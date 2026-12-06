@@ -29,6 +29,18 @@ interface SidebarNavProps {
    *  an overlay drawer instead, opened from the page header. */
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  /** Number of nodes in the current scan carrying detected waste, and the
+   *  number of recommendations offered for them.
+   *
+   *  These were hardcoded `badge: "4"` and `badge: "6"` string literals, so
+   *  every account -- demo, connected, or empty -- advertised four issues
+   *  and six recommendations in the sidebar no matter what the panels
+   *  beside it actually listed. Undefined renders no badge, which is the
+   *  right answer before the scan has loaded; zero renders none either,
+   *  because "0" beside Issues reads as a broken counter rather than as
+   *  good news. */
+  issueCount?: number;
+  recommendationCount?: number;
 }
 
 export function SidebarNav({
@@ -42,6 +54,8 @@ export function SidebarNav({
   onSwitchAccount,
   mobileOpen = false,
   onCloseMobile,
+  issueCount,
+  recommendationCount,
 }: SidebarNavProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -54,10 +68,20 @@ export function SidebarNav({
   const navItems: { key: NavItemKey; label: string; icon: string; badge?: string }[] = [
     { key: "overview", label: "Overview", icon: "mdi:view-grid-outline" },
     { key: "reports", label: "Cost Reports", icon: "mdi:chart-box-outline" },
-    { key: "issues", label: "Issues", icon: "mdi:alert-triangle-outline", badge: "4" },
+    {
+      key: "issues",
+      label: "Issues",
+      icon: "mdi:alert-triangle-outline",
+      badge: issueCount ? String(issueCount) : undefined,
+    },
     { key: "resources", label: "Active Resources", icon: "mdi:lightning-bolt-outline" },
     { key: "planning", label: "Financial Planning", icon: "mdi:calendar-month-outline" },
-    { key: "recommendations", label: "Recommendations", icon: "mdi:bookmark-outline", badge: "6" },
+    {
+      key: "recommendations",
+      label: "Recommendations",
+      icon: "mdi:bookmark-outline",
+      badge: recommendationCount ? String(recommendationCount) : undefined,
+    },
     { key: "settings", label: "Settings", icon: "mdi:cog-outline" },
   ];
 

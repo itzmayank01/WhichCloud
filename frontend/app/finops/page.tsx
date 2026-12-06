@@ -444,6 +444,8 @@ function FinOpsContent() {
           provider: data.account.provider,
         }}
         onSwitchAccount={handleSwitchAccount}
+        issueCount={data.nodes.filter((n) => n.waste_usd > 0).length}
+        recommendationCount={data.techniques.length}
       />
 
       {/* Main Content Area */}

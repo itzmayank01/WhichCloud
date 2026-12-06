@@ -3427,6 +3427,18 @@ def _optional_owner(authorization: str | None) -> str | None:
     return current_owner(authorization)
 
 
+def _is_demo(account_id: Optional[str]) -> bool:
+    """Is this the sample dataset rather than somebody's real account?
+
+    One definition, used by every FinOps route, because the read routes and
+    the destructive ones have to agree on it exactly. If `/resources` serves
+    sample rows for an id that `/resources/action` does not recognise as
+    demo, the page shows fake infrastructure with buttons wired to a real
+    account -- which is precisely what it did before this existed.
+    """
+    return (account_id or "").strip().lower() == "demo"
+
+
 @app.get("/api/finops/live")
 def finops_live(
     provider: str = "aws",
@@ -3437,6 +3449,21 @@ def finops_live(
     """Live FinOps cost breakdown, topology and optimisation opportunities."""
     p = provider.lower()
 
+    # Demo is checked BEFORE the provider gate. The 501 below is about a
+    # *connected account* -- refusing to present invented money as somebody's
+    # real bill. A dataset the caller asked for by name, labelled Sample in
+    # the account name, makes the opposite promise and is the only way to
+    # show what Azure or GCP FinOps looks like before live billing is wired
+    # up. Gating it behind AWS meant /connect offered three providers whose
+    # demo link led to "isn't built yet".
+    if _is_demo(account_id):
+        from whichcloud.connections.demo_data import demo_account
+
+        try:
+            return demo_account(p)
+        except KeyError:
+            raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
+
     if p != "aws":
         raise HTTPException(
             501,
@@ -3444,10 +3471,6 @@ def finops_live(
             "price and compare architectures on every cloud, but reading an "
             "existing bill is wired up for AWS only so far.",
         )
-
-    if (account_id or "").strip().lower() == "demo":
-        from whichcloud.connections.aws_live import demo_aws_account
-        return demo_aws_account()
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3481,31 +3504,19 @@ def finops_resources(
 ):
     """Returns complete, authentic inventory list of active cloud resources."""
     p = provider.lower()
+
+    # Demo before the gate -- see /api/finops/live for why.
+    if _is_demo(account_id):
+        from whichcloud.connections.demo_data import demo_resources
+
+        try:
+            rows = demo_resources(p)
+        except KeyError:
+            raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
+        return {"resources": rows, "provider": p, "account_id": "demo"}
+
     if p != "aws":
         raise HTTPException(501, f"Resource inventory for {p} is not implemented yet.")
-
-    if (account_id or "").strip().lower() == "demo":
-        from whichcloud.connections.aws_live import demo_aws_account
-        demo = demo_aws_account()
-        return {
-            "resources": [
-                {
-                    "id": f"demo-{idx+1}",
-                    "name": s["name"],
-                    "service": s["name"],
-                    "type": "Demo Sample Service",
-                    "category": "compute",
-                    "region": "us-east-1",
-                    "monthly_usd": s["monthly_usd"],
-                    "utilization_pct": 42,
-                    "status": "healthy",
-                    "tags": {"mode": "demo"},
-                }
-                for idx, s in enumerate(demo["ce_services"])
-            ],
-            "provider": p,
-            "account_id": "demo",
-        }
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3542,30 +3553,19 @@ def finops_issues(
 ):
     """Returns authentic, actionable cloud waste anomalies detected in the account."""
     p = provider.lower()
+
+    # Demo before the gate -- see /api/finops/live for why.
+    if _is_demo(account_id):
+        from whichcloud.connections.demo_data import demo_issues
+
+        try:
+            issues = demo_issues(p)
+        except KeyError:
+            raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
+        return {"issues": issues, "provider": p, "account_id": "demo"}
+
     if p != "aws":
         raise HTTPException(501, f"Waste detection for {p} is not implemented yet.")
-
-    if (account_id or "").strip().lower() == "demo":
-        return {
-            "issues": [
-                {
-                    "id": "demo-ebs-1",
-                    "title": "2 Unattached EBS Volumes Billing Monthly Storage",
-                    "service": "Amazon EBS",
-                    "category": "Storage",
-                    "severity": "warning",
-                    "waste_monthly_usd": 24.0,
-                    "detected_at": "Demo Sample",
-                    "resource_id": "vol-demo01, vol-demo02",
-                    "region": "us-east-1",
-                    "description": "Sample finding shown in Demo mode. Connect your AWS account to scan real idle waste.",
-                    "remediation_summary": "Snapshot and delete unattached volumes.",
-                    "terraform_fix": "# aws ec2 delete-volume --volume-id vol-demo01 --region us-east-1",
-                }
-            ],
-            "provider": p,
-            "account_id": "demo",
-        }
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3599,12 +3599,29 @@ class ResourceActionRequest(BaseModel):
     resource_id: str
     region: Optional[str] = None
     dry_run: bool = False
+    #: Which account the page was showing when the button was pressed.
+    #: Carried so the demo dataset cannot aim a real action at a real
+    #: account -- see the guard in the route below.
+    account_id: str = ""
 
 
 @app.post("/api/finops/resources/action")
 def finops_resource_action(req: ResourceActionRequest, owner: str = Depends(finops_owner)):
     """Execute live resource lifecycle actions directly (stop, terminate, delete, release)."""
     p = req.provider.lower()
+
+    # The demo dataset must never reach a real account. These rows are
+    # sample data with sample ids, but the credentials resolved below are
+    # the caller's own -- so Stop or Terminate pressed beside a demo row
+    # issued a genuine AWS call on behalf of a signed-in user who was
+    # looking at a page labelled Sample Data.
+    if _is_demo(req.account_id):
+        raise HTTPException(
+            400,
+            "This is the sample dataset, so there is nothing to act on. "
+            "Connect your own account to manage real resources.",
+        )
+
     if p != "aws":
         raise HTTPException(501, f"Direct resource actions are not supported on {p}.")
 
@@ -3639,6 +3656,19 @@ class DeleteAllResourcesRequest(BaseModel):
 @app.post("/api/finops/resources/delete-all")
 def finops_delete_all_resources(req: DeleteAllResourcesRequest, owner: str = Depends(finops_owner)):
     """Safely execute deletion of all active provisioned resources after physical keyboard confirmation."""
+    # Checked FIRST, before the confirmation phrase, because this route
+    # ignores `account_id` when choosing what to delete: it resolves the
+    # caller's own connected account and nukes that. So "Delete All
+    # Resources" on the demo page -- a page whose every panel is labelled
+    # Sample Data -- destroyed the signed-in user's real infrastructure.
+    # Nothing below this line may run for a demo account id.
+    if _is_demo(req.account_id):
+        raise HTTPException(
+            400,
+            "This is the sample dataset, so there is nothing to delete. "
+            "Connect your own account to manage real resources.",
+        )
+
     normalized = req.confirm_phrase.strip().lower()
     valid_confirmations = ["delete all resources", "confirm", "delete all", "confirm delete"]
     if normalized not in valid_confirmations:
@@ -3681,31 +3711,18 @@ def finops_planning(
 ):
     """Returns live budget envelope, actual accrued spend, and 12-month forecast."""
     p = provider.lower()
+
+    # Demo before the gate -- see /api/finops/live for why.
+    if _is_demo(account_id):
+        from whichcloud.connections.demo_data import demo_planning
+
+        try:
+            return demo_planning(p)
+        except KeyError:
+            raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
+
     if p != "aws":
         raise HTTPException(501, f"Budget and forecast for {p} is not implemented yet.")
-
-    if (account_id or "").strip().lower() == "demo":
-        return {
-            "budget_usd": 500.0,
-            "current_accrued": 412.60,
-            "forecasted_total": 425.00,
-            "budget_utilization": 83,
-            "forecasted_utilization": 85,
-            "monthly_data": [
-                {"month": "Jul", "spend": 385.0, "isForecast": False},
-                {"month": "Aug", "spend": 402.0, "isForecast": False},
-                {"month": "Sep", "spend": 448.2, "isForecast": False},
-                {"month": "Oct", "spend": 412.6, "isForecast": False},
-                {"month": "Nov", "spend": 425.0, "isForecast": True, "low": 395.0, "high": 455.0},
-                {"month": "Dec", "spend": 418.0, "isForecast": True, "low": 388.0, "high": 448.0},
-            ],
-            "unit_economics": [
-                {"label": "Cost per Active Resource", "value": "$58.94", "subtext": "7 demo resources", "trend": "down"},
-                {"label": "Cloud Waste Ratio", "value": "22.9%", "subtext": "$94.50/mo realizable savings", "trend": "alert"},
-            ],
-            "account_id": "demo",
-            "resource_count": 7,
-        }
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3770,7 +3787,7 @@ def finops_reports(
     interval: str = "last_month",
     bin: str = "cumulative",
     group_by: str = "service,category",
-    owner: str = Depends(finops_owner),
+    authorization: Optional[str] = Header(default=None),
 ):
     """Multi-dimensional Cost Report data for the connected account, read
     straight from Cost Explorer.
@@ -3780,10 +3797,34 @@ def finops_reports(
     fixed numbers that looked like an answer regardless of what account was
     connected or whether one was connected at all. A cost report made of
     invented money is worse than no cost report.
+
+    The caller is resolved below rather than by `Depends(finops_owner)`,
+    matching the other four FinOps routes. As a hard dependency it answered
+    401 before the demo check could run, so `?account_id=demo` demanded a
+    sign-in that `proxy.ts` deliberately does not require for demo mode --
+    the Reports tab was the one panel a signed-out visitor could not see.
+    A real account is still fully authenticated: the lookup below raises
+    exactly as it did.
     """
     p = provider.lower()
+
+    # Demo before the gate, and before the connection lookup below. This
+    # route had no demo branch at all: `account_id=demo` fell through to
+    # `store.get_connection` and answered 409 "Connect your own AWS account
+    # first", so the Reports tab was a dead end in demo mode for every
+    # provider -- AWS included.
+    if _is_demo(account_id):
+        from whichcloud.connections.demo_data import demo_reports
+
+        try:
+            return demo_reports(p, bin)
+        except KeyError:
+            raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
+
     if p != "aws":
         raise HTTPException(501, f"Cost reports for {p} are not implemented yet.")
+
+    owner = finops_owner(current_owner(authorization))
 
     from datetime import date, timedelta
 
