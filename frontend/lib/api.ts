@@ -1388,10 +1388,15 @@ export type ConnectionSetup = {
   grants: string;
   stores_secret: boolean;
   steps: ConnectionSetupStep[];
-  /** AWS only: the account a trust policy has to name. Empty if the
-   *  deployment has no WHICHCLOUD_AWS_ACCOUNT_ID configured, in which case
-   *  no AWS connection can be completed yet. */
+  /** AWS only: the account a trust policy has to name. Empty when the
+   *  deployment has no AWS identity -- it asks STS rather than reading an
+   *  env var -- in which case no AWS connection can be completed yet. */
   our_account_id?: string;
+  /** Why `our_account_id` is empty, when it is: missing credentials, an
+   *  invalid key, an expired token, a denied call, or an unreachable AWS.
+   *  Five faults with five different fixes; the page used to name one of
+   *  them and hedge. */
+  identity_problem?: string;
   existing_connection?: {
     account_id: string;
     role_arn: string;

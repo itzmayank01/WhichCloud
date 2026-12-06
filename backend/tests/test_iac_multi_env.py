@@ -107,6 +107,26 @@ def test_deploy_dry_run_and_apply():
 
 
 def test_rollback_execution():
+    # A rollback needs something to roll back TO. This test used to inherit
+    # that from whichever test ran before it, so a shuffled run answered 400
+    # ("No eligible previous deployment found") and reported a regression that
+    # was really just test order. Establish the prior state here.
+    # Two of them: `execute_rollback` looks for a SUCCESS deployment whose
+    # version is not the env's *active* one, so a single deploy leaves no
+    # eligible target -- it IS the active version.
+    for capacity in (2, 3):
+        seed = client.post(
+            "/api/iac/deploy",
+            json={
+                "environment_name": "dev",
+                "dry_run_only": False,
+                "parameter_overrides": {"desired_capacity": capacity},
+            },
+            headers={"X-API-Key": ADMIN_KEY},
+        )
+        assert seed.status_code == 200, seed.text
+        assert seed.json()["status"] == "SUCCESS"
+
     # Trigger rollback
     rollback_payload = {
         "environment_name": "dev",

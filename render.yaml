@@ -96,6 +96,24 @@ services:
       # CLI at runtime (connections/aws_live.py shells out to it) and used
       # to call sts:AssumeRole into each caller's own role. Never baked
       # into the image.
+      #
+      # REQUIRED for /connect/aws. Without these three, STS cannot say
+      # which account this deployment is, so there is no account for a
+      # customer's trust policy to name and the page refuses to start the
+      # flow. It now says which of the six faults it hit -- missing,
+      # unknown key, mismatched secret, expired token, denied call, or
+      # unreachable -- instead of guessing at "probably missing".
+      #
+      # The IAM user behind these keys needs almost nothing of its own.
+      # The customer's role grants the reads; this identity only has to be
+      # allowed to assume it:
+      #
+      #   { "Version": "2012-10-17", "Statement": [{
+      #       "Effect": "Allow", "Action": "sts:AssumeRole",
+      #       "Resource": "arn:aws:iam::*:role/WhichCloudCostRole" }] }
+      #
+      # sts:GetCallerIdentity needs no permission at all -- every identity
+      # may call it -- so no policy is required for the account lookup.
       - key: AWS_ACCESS_KEY_ID
         sync: false
       - key: AWS_SECRET_ACCESS_KEY

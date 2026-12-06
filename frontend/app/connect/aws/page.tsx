@@ -511,11 +511,50 @@ resource "aws_iam_role_policy" "whichcloud_cost_explorer_readonly" {
         )}
 
         {!loading && !setupError && !ourAccountId && (
+          /* The fault, named. This said "that USUALLY means the backend is
+             missing AWS credentials" -- a guess covering five faults with
+             five different fixes, and whoever can fix it is the person
+             reading this page on their own deployment. The backend now
+             reports which one it actually hit. */
           <div className="mt-6 rounded-xl border border-caution/40 bg-caution-wash p-4 text-[13.5px] text-caution">
-            This deployment can&apos;t accept AWS connections right now: it couldn&apos;t
-            determine its own AWS identity, which is the account your role needs to trust.
-            That usually means the backend is missing AWS credentials. Connecting will work
-            as soon as it can reach AWS &mdash; nothing to do on your side.
+            <p className="font-semibold">
+              This deployment can&apos;t accept AWS connections yet.
+            </p>
+            <p className="mt-1.5">
+              {setupData?.identity_problem ||
+                "It could not determine its own AWS identity, which is the account your role needs to trust."}
+            </p>
+            <p className="mt-2.5 text-[12.5px] opacity-90">
+              Connecting works by assuming a role in <em>your</em> account, so
+              this deployment needs an AWS identity of its own to assume it
+              from. Whoever runs this deployment sets{" "}
+              <code className="rounded bg-caution/15 px-1 py-0.5 font-mono text-[11.5px]">
+                AWS_ACCESS_KEY_ID
+              </code>
+              ,{" "}
+              <code className="rounded bg-caution/15 px-1 py-0.5 font-mono text-[11.5px]">
+                AWS_SECRET_ACCESS_KEY
+              </code>{" "}
+              and{" "}
+              <code className="rounded bg-caution/15 px-1 py-0.5 font-mono text-[11.5px]">
+                AWS_DEFAULT_REGION
+              </code>{" "}
+              on it; the account id is then read from STS, not configured.
+              Nothing to do on your side.
+            </p>
+            {setupData?.grants && (
+              /* The one thing that is knowable without an identity, and the
+                 thing worth knowing before you commit: what it would be
+                 allowed to see. The setup steps are NOT shown here -- step
+                 one is a trust policy that would name a placeholder, and a
+                 role built from it cannot be assumed by anything. */
+              <p className="mt-2.5 border-t border-caution/25 pt-2.5 text-[12.5px] opacity-90">
+                <span className="font-semibold">
+                  What it would ask for, when it works:
+                </span>{" "}
+                {setupData.grants}
+              </p>
+            )}
           </div>
         )}
 

@@ -29,6 +29,35 @@ def _no_model_calls(monkeypatch):
     monkeypatch.setenv("WHICHCLOUD_DISABLE_LLM", "1")
 
 
+@pytest.fixture(autouse=True)
+def _fresh_rate_limit_window():
+    """Give every test its own rate-limit window.
+
+    `RateLimitMiddleware` keeps hit counts in process memory, keyed by
+    client IP -- and every `TestClient` request in the suite arrives from
+    the same one. The strict budget is 10 requests / 60s and it covers
+    `/api/connections/verify` and `/api/connections/setup`, so the suite
+    shares a ten-request allowance across every test that touches either
+    route. Add a test that posts to one and some *other* test, hundreds of
+    files away, starts failing with 429 -- a fake regression that points at
+    innocent code and moves when the shuffle seed changes.
+
+    Production behaviour is untouched: this only resets the counter
+    between tests. The limiter's own behaviour is asserted directly in
+    tests/test_rate_limit_cors.py.
+    """
+    from whichcloud.api import RateLimitMiddleware, app
+
+    # The instance lives in the built middleware stack, not on `app`.
+    node = getattr(app, "middleware_stack", None)
+    while node is not None:
+        if isinstance(node, RateLimitMiddleware):
+            node._hits.clear()
+            break
+        node = getattr(node, "app", None)
+    yield
+
+
 #: Failures that are facts about the day rather than about this code.
 #: A free-tier budget resetting is not a regression, and a suite that
 #: goes red on it teaches people to ignore the suite.

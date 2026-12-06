@@ -134,3 +134,45 @@ def test_the_default_read_budget_clears_several_landing_page_visits():
     # The budget that actually bounds abuse is the strict one, and this
     # change must not have loosened it.
     assert api_module._STRICT_LIMIT <= 10
+
+
+# ── suite-level isolation ───────────────────────────────────────────────
+
+
+def _limiter():
+    node = getattr(app, "middleware_stack", None)
+    while node is not None:
+        if isinstance(node, api_module.RateLimitMiddleware):
+            return node
+        node = getattr(node, "app", None)
+    return None
+
+
+def test_the_limiter_instance_is_reachable_from_the_middleware_stack():
+    """The autouse reset in conftest depends on finding this instance.
+
+    It walks the built stack and clears the window. If the stack shape
+    changes -- a middleware that does not expose `.app`, say -- that walk
+    would silently find nothing and the reset would quietly stop working,
+    which does not fail here but makes some unrelated test 429 hundreds of
+    files away. Fail loudly instead.
+    """
+    assert _limiter() is not None
+
+
+def test_every_test_starts_with_an_empty_strict_window():
+    """The strict budget is 10 requests / 60s, shared by the whole suite.
+
+    `/api/connections/verify` and `/api/connections/setup` are both strict,
+    so without a per-test reset the suite hands out one ten-request
+    allowance across every test that touches either route, and the one that
+    happens to run eleventh fails with 429. That failure lands on innocent
+    code and moves when the shuffle seed changes.
+    """
+    limiter = _limiter()
+    assert limiter is not None
+    strict = [hits for key, hits in limiter._hits.items() if key[1] == "strict"]
+    assert all(len(h) == 0 for h in strict), (
+        "a previous test's strict-path requests are still counted against "
+        "this one; the autouse reset in conftest.py is not running"
+    )

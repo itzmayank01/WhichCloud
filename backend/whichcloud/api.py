@@ -3000,6 +3000,10 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
     grants = ""
     stores_secret = False
     our_account_id = ""
+    #: Why `our_account_id` is empty, when it is. The page said "that
+    #: USUALLY means the backend is missing AWS credentials" -- a guess
+    #: covering five faults with five different fixes.
+    identity_problem = ""
     existing_connection = None
 
     if p == "aws":
@@ -3057,6 +3061,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
             for s in setup_obj.steps
         ]
         our_account_id = conn_aws.our_account_id()
+        identity_problem = conn_aws.identity_problem()
     elif p == "azure":
         from whichcloud.connections import azure as conn_azure
 
@@ -3097,6 +3102,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         "stores_secret": stores_secret,
         "steps": steps,
         "our_account_id": our_account_id,
+        "identity_problem": identity_problem,
         "existing_connection": existing_connection,
     }
 

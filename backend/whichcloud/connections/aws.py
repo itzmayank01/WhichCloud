@@ -45,6 +45,57 @@ _ACCOUNT_ID_ENV = "WHICHCLOUD_AWS_ACCOUNT_ID"
 #: until someone restarts the service.
 _discovered_account_id: str = ""
 
+#: Why the last `our_account_id()` attempt came back empty, in words an
+#: operator can act on. Read by `/api/connections/setup` so the page can
+#: state the actual fault instead of guessing at it.
+_identity_problem: str = ""
+
+#: STS error codes, mapped to the thing to go and fix. Keyed rather than
+#: echoed: AWS's own message is written for a developer holding a stack
+#: trace, and the raw text can carry the access key id.
+_IDENTITY_FAULTS = {
+    "InvalidClientTokenId": (
+        "AWS rejected this deployment's access key as unknown. The key was "
+        "probably deleted, or belongs to a different partition."
+    ),
+    "SignatureDoesNotMatch": (
+        "AWS rejected this deployment's signature, which means the secret "
+        "access key does not match the access key id."
+    ),
+    "UnrecognizedClientException": (
+        "AWS did not recognise this deployment's credentials."
+    ),
+    "ExpiredToken": (
+        "This deployment's AWS session token has expired. Temporary "
+        "credentials need refreshing, or a long-lived key."
+    ),
+    "ExpiredTokenException": (
+        "This deployment's AWS session token has expired. Temporary "
+        "credentials need refreshing, or a long-lived key."
+    ),
+    "AccessDenied": (
+        "This deployment's AWS credentials are valid but are not allowed to "
+        "call sts:GetCallerIdentity."
+    ),
+}
+
+
+def identity_problem() -> str:
+    """Why this deployment has no AWS identity, or "" when it has one.
+
+    Separate from `our_account_id()` because that returns a string and its
+    emptiness is the only thing a caller could previously inspect -- which
+    left the UI saying "that USUALLY means the backend is missing AWS
+    credentials". Missing, invalid, expired, denied and unreachable are
+    five different faults with five different fixes, and the one message
+    covering all of them named the wrong one four times out of five.
+    """
+    if our_account_id():
+        return ""
+    return _identity_problem or (
+        "This deployment has no AWS credentials configured."
+    )
+
 
 def our_account_id() -> str:
     """The account whose credentials this deployment holds.
@@ -76,17 +127,53 @@ def our_account_id() -> str:
     if _discovered_account_id:
         return _discovered_account_id
 
+    global _identity_problem
     try:
         import boto3
-
-        found = str(boto3.client("sts").get_caller_identity().get("Account", ""))
-    except Exception:
-        # No credentials, no network, or a denied call. Returning "" lets
-        # every caller keep its existing "not configured" path rather than
-        # turning a misconfiguration into a 500 -- and, because nothing is
-        # cached here, the next request tries again.
+        from botocore.exceptions import (
+            ClientError,
+            EndpointConnectionError,
+            NoCredentialsError,
+            PartialCredentialsError,
+        )
+    except ImportError:
+        _identity_problem = (
+            "The backend is running without boto3 installed, so it cannot "
+            "talk to AWS at all."
+        )
         return ""
 
+    try:
+        found = str(boto3.client("sts").get_caller_identity().get("Account", ""))
+    except (NoCredentialsError, PartialCredentialsError):
+        _identity_problem = (
+            "This deployment has no AWS credentials configured, so it has no "
+            "identity for your role to trust."
+        )
+        return ""
+    except EndpointConnectionError:
+        _identity_problem = (
+            "This deployment could not reach AWS to ask which account its "
+            "credentials belong to. That is usually a network fault and "
+            "usually temporary."
+        )
+        return ""
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        _identity_problem = _IDENTITY_FAULTS.get(
+            code, f"AWS refused this deployment's identity check ({code})."
+        )
+        return ""
+    except Exception as exc:
+        # Still never a 500: every caller keeps its "not configured" path,
+        # and nothing is cached, so the next request tries again.
+        _identity_problem = (
+            f"This deployment could not determine its AWS identity "
+            f"({type(exc).__name__})."
+        )
+        return ""
+
+    _identity_problem = ""
     _discovered_account_id = found
     return found
 
