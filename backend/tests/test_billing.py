@@ -20,6 +20,7 @@ import time
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from whichcloud import billing_store, entitlements, payments, plans
@@ -816,3 +817,68 @@ def test_razorpay_declining_is_a_typed_error(razorpay_gw, monkeypatch):
     )
     with pytest.raises(payments.GatewayError, match="Authentication failed"):
         razorpay_gw.create_checkout(_checkout_request(currency="inr"))
+
+
+def test_an_anonymous_quota_message_does_not_quote_the_free_plans_limit():
+    """The anonymous bucket gets ANON_ESTIMATES_PER_MONTH (5), and the Free
+    plan grants 3. The refusal read "The Starter / Free plan includes 5
+    architecture estimates per month" -- so someone who hit the limit was
+    told, by the product, that signing up would give them five. It gives
+    them three."""
+    from whichcloud import entitlements
+
+    anon = entitlements.PlanContext(
+        user_id="anon:203.0.113.9",
+        plan_id="free",
+        entitlements=dataclasses.replace(
+            plans.entitlements_for("free"),
+            estimates_per_month=entitlements.ANON_ESTIMATES_PER_MONTH,
+        ),
+        status="anonymous",
+    )
+    assert anon.is_anonymous
+
+    for _ in range(entitlements.ANON_ESTIMATES_PER_MONTH):
+        with entitlements.consume_quota(
+            anon, entitlements.ESTIMATES, "estimates_per_month", "estimates"
+        ) as guard:
+            guard.keep()
+
+    with pytest.raises(HTTPException) as caught:
+        entitlements.consume_quota(
+            anon, entitlements.ESTIMATES, "estimates_per_month", "estimates"
+        )
+
+    said = caught.value.detail["detail"]
+    free_grant = plans.entitlements_for("free").estimates_per_month
+    assert plans.get_plan("free").name not in said, (
+        "an anonymous limit must not be attributed to a plan whose real "
+        f"allowance is {free_grant}, not {entitlements.ANON_ESTIMATES_PER_MONTH}"
+    )
+    assert "without an account" in said
+
+
+def test_a_signed_in_quota_message_still_names_the_plan():
+    """The branch above must not swallow the normal case: a paying or free
+    signed-in caller should be told which plan's limit they met."""
+    from whichcloud import entitlements
+
+    user = entitlements.PlanContext(
+        user_id="user_quota_named",
+        plan_id="free",
+        entitlements=plans.entitlements_for("free"),
+        status="active",
+    )
+    assert not user.is_anonymous
+
+    for _ in range(plans.entitlements_for("free").estimates_per_month):
+        with entitlements.consume_quota(
+            user, entitlements.ESTIMATES, "estimates_per_month", "estimates"
+        ) as guard:
+            guard.keep()
+
+    with pytest.raises(HTTPException) as caught:
+        entitlements.consume_quota(
+            user, entitlements.ESTIMATES, "estimates_per_month", "estimates"
+        )
+    assert plans.get_plan("free").name in caught.value.detail["detail"]

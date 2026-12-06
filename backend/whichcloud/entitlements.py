@@ -64,6 +64,19 @@ class PlanContext:
     def allows(self, feature: str) -> bool:
         return bool(getattr(self.entitlements, feature, False))
 
+    @property
+    def is_anonymous(self) -> bool:
+        """Nobody is signed in: this is an IP-keyed trial bucket.
+
+        `plan_id` is "free" for these callers because the free plan is
+        what the entitlements are derived FROM, but the estimate
+        allowance is replaced with ANON_ESTIMATES_PER_MONTH -- so
+        quoting `plan.name` next to that number told anonymous visitors
+        "the Starter / Free plan includes 5 architecture estimates per
+        month" when signing up actually gets them 3.
+        """
+        return self.status == "anonymous"
+
 
 def plan_id_for(user_id: str) -> str:
     """The plan this user is entitled to right now.
@@ -284,10 +297,24 @@ def consume_quota(ctx: PlanContext, feature: str, limit_field: str, label: str) 
     if limit != plans.UNLIMITED:
         used = billing_store.get_usage(ctx.user_id, feature)
         if not plans.within(limit, used):
+            if ctx.is_anonymous:
+                # Do NOT name the plan here. The limit being reported is
+                # the anonymous trial allowance, not this plan's, and the
+                # two differ -- saying "the Starter / Free plan includes
+                # 5" sent people off to sign up for 3.
+                detail = (
+                    f"You have used all {limit} {label} available without an "
+                    f"account this month. Signing in gives you your own "
+                    f"allowance, and the counter resets on the 1st."
+                )
+            else:
+                detail = (
+                    f"The {ctx.plan.name} plan includes {limit} {label} per "
+                    f"month and you have used {used}. The counter resets on "
+                    f"the 1st."
+                )
             raise _upgrade_error(
-                f"The {ctx.plan.name} plan includes {limit} {label} per month "
-                f"and you have used {used}. The counter resets on the 1st.",
-                needs=_next_plan_with_more(limit_field, limit),
+                detail, needs=_next_plan_with_more(limit_field, limit)
             )
     return QuotaGuard(ctx.user_id, feature)
 
