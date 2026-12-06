@@ -1161,18 +1161,36 @@ export const api = {
   /** Upload a billing export for review. multipart, not JSON — a CUR is
    *  a file, and base64-ing megabytes through a JSON body to avoid one
    *  content type is not a simplification. */
-  audit: async (file: File, signal?: AbortSignal): Promise<AuditReport> => {
+  audit: async (
+    file: File,
+    signal?: AbortSignal,
+    /** The Clerk session token. `/audit` resolves a plan to size its
+     *  allowance, so it needs to know who is asking -- without this the
+     *  route answers 401 for everyone, signed in or not, which is exactly
+     *  what it did: this argument did not exist and no header was sent. */
+    token?: string,
+  ): Promise<AuditReport> => {
     const form = new FormData();
     form.append("file", file);
     const response = await fetchThroughWake(`${BASE}/audit`, {
       method: "POST",
       body: form,
       cache: "no-store",
+      headers: bearer(token),
       signal,
     });
     if (!response.ok) {
-      const detail = await response.json().catch(() => ({}));
-      throw new ApiError(detail.detail ?? "Could not read that file", response.status);
+      const body = await response.json().catch(() => ({}));
+      // `detail` is an OBJECT on a 402 ({detail, upgrade_to, plan_name,
+      // upgrade_url}), so passing it straight to Error() rendered the
+      // literal string "[object Object]" in the alert box. Both helpers
+      // already exist for exactly this and were not being used here.
+      throw new ApiError(
+        errorMessage(body, "Could not read that file"),
+        response.status,
+        [],
+        errorUpgrade(body),
+      );
     }
     return response.json();
   },

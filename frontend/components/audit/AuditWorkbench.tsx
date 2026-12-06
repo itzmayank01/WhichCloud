@@ -1,7 +1,16 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { api, money, type AuditReport } from "@/lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useAuth } from "@clerk/nextjs";
+import { SignInButton } from "@clerk/nextjs";
+import {
+  api,
+  money,
+  ApiError,
+  type AuditReport,
+  type UpgradePrompt,
+} from "@/lib/api";
 import { CostReport } from "./CostReport";
 
 /**
@@ -18,11 +27,43 @@ export function AuditWorkbench() {
   const [generatedFor, setGeneratedFor] = useState<{ filename: string; time: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [upgrade, setUpgrade] = useState<UpgradePrompt | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
 
-  async function upload(file: File) {
+  const { isLoaded, isSignedIn, getToken } = useAuth();
+
+  /** Megabytes this person's plan actually allows, or null while unknown.
+   *
+   *  The label said a flat "Up to 25 MB" and no longer had any relation to
+   *  what the route enforces: `/audit` sizes the ceiling from the plan
+   *  (0 on Free, 50 on Pro, 200 on Team), so 25 was wrong in every
+   *  direction at once -- it under-sold both paid tiers and promised the
+   *  free tier an upload that is refused outright. */
+  const [allowanceMb, setAllowanceMb] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn) return;
+    let live = true;
+    void (async () => {
+      try {
+        const token = await getToken();
+        if (!token || !live) return;
+        const me = await api.billingMe(token);
+        if (live) setAllowanceMb(me.limits.bill_audit_mb ?? null);
+      } catch {
+        // A failed lookup must not block the upload -- the server is the
+        // one that enforces this, and the label is only a courtesy.
+        if (live) setAllowanceMb(null);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [isLoaded, isSignedIn, getToken]);
+
+  const upload = useCallback(async function upload(file: File) {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -30,11 +71,16 @@ export function AuditWorkbench() {
 
     setBusy(true);
     setError(null);
+    setUpgrade(null);
     setReport(null);
     setGeneratedFor(null);
     setExpanded(null);
     try {
-      const res = await api.audit(file, controller.signal);
+      // `/audit` resolves a plan before it reads a byte, so it needs the
+      // session token. None was sent, which is why this feature answered
+      // 401 for everyone including signed-in paying users.
+      const token = (await getToken()) ?? undefined;
+      const res = await api.audit(file, controller.signal, token);
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
       setReport(res);
       setGeneratedFor({
@@ -47,36 +93,86 @@ export function AuditWorkbench() {
       });
     } catch (e) {
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
-      setError(e instanceof Error ? e.message : "Could not read that file.");
+      // A plan limit is an offer, not a failure: it gets the upgrade card
+      // rather than a red error box saying something went wrong.
+      if (e instanceof ApiError && e.needsUpgrade && e.upgrade) {
+        setUpgrade(e.upgrade);
+      } else {
+        setError(e instanceof Error ? e.message : "Could not read that file.");
+      }
       setReport(null);
     } finally {
       if (!controller.signal.aborted && reqId === reqIdRef.current) {
         setBusy(false);
       }
     }
-  }
+  }, [getToken]);
 
   return (
     <div className="flex flex-col gap-6">
-      <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-line-strong bg-sunk px-6 py-10 text-center hover:border-line-strong">
-        <span className="text-sm font-semibold text-ink">
-          {busy ? "Reading…" : "Choose a billing export (.csv)"}
-        </span>
-        <span className="text-xs text-ink-3">
-          Up to 25 MB. Credits and refunds are skipped — they are not spend.
-        </span>
-        <input
-          type="file"
-          accept=".csv,text/csv"
-          className="hidden"
-          disabled={busy}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (file) void upload(file);
-          }}
-        />
-      </label>
+      {/* A file picker that cannot succeed is worse than no file picker.
+          `/audit` needs a signed-in caller, so a signed-out visitor used
+          to choose a file, wait, and get the raw text "Send the Clerk
+          session token as `Authorization: Bearer <token>`" in a red box.
+          Ask for the sign-in first instead. Clerk's `isLoaded` gate
+          matters here: before it resolves, `isSignedIn` is false, and
+          flashing "sign in" at someone who already is reads as being
+          signed out. */}
+      {isLoaded && !isSignedIn ? (
+        <div className="flex flex-col items-center gap-3 rounded-xl border-2 border-dashed border-line-strong bg-sunk px-6 py-10 text-center">
+          <span className="text-sm font-semibold text-ink">
+            Sign in to audit a bill
+          </span>
+          <span className="max-w-md text-xs leading-relaxed text-ink-3">
+            The audit reads your export against your plan&apos;s size
+            allowance, so it needs to know who you are. The file itself is
+            still never stored.
+          </span>
+          <SignInButton mode="modal">
+            <button
+              type="button"
+              className="rounded-lg bg-accent px-4 py-2 text-[13px] font-semibold text-canvas transition-opacity hover:opacity-90"
+            >
+              Sign in
+            </button>
+          </SignInButton>
+        </div>
+      ) : (
+        <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-line-strong bg-sunk px-6 py-10 text-center hover:border-line-strong">
+          <span className="text-sm font-semibold text-ink">
+            {busy ? "Reading…" : "Choose a billing export (.csv)"}
+          </span>
+          <span className="text-xs text-ink-3">
+            {allowanceMb && allowanceMb > 0
+              ? `Up to ${allowanceMb} MB on your plan. `
+              : ""}
+            Credits and refunds are skipped — they are not spend.
+          </span>
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            className="hidden"
+            disabled={busy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void upload(file);
+            }}
+          />
+        </label>
+      )}
+
+      {upgrade && (
+        <div className="rounded-xl border border-accent/40 bg-accent/5 p-4 text-sm leading-relaxed text-ink">
+          <p>{upgrade.detail}</p>
+          <Link
+            href={upgrade.upgrade_url}
+            className="mt-3 inline-block rounded-lg bg-accent px-4 py-2 text-[13px] font-semibold text-canvas transition-opacity hover:opacity-90"
+          >
+            Upgrade to {upgrade.plan_name}
+          </Link>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm leading-relaxed text-red-800">
