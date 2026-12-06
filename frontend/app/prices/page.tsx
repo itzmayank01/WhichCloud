@@ -24,8 +24,18 @@ export default async function PricesPage() {
   let failed = false;
 
   try {
+    /* TWENTY SECONDS, not two and a half.
+       Nobody waits on this. The route is statically prerendered, so there
+       is always a baked render to serve, and a revalidation serves the
+       stale page while it runs -- the only thing a long timeout costs is
+       build time. A short one cost the thing the page is for: the first
+       build after a deploy raced a Render free-tier instance coming back
+       from sleep, lost, and baked in the 12-row fallback. Production
+       served "Showing 12 rows for this region" under "Every machine, and
+       what it costs" until the next revalidation happened to catch the
+       backend awake. */
     const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("catalog timeout")), 2500),
+      setTimeout(() => reject(new Error("catalog timeout")), 20_000),
     );
     /* THE WHOLE REGION, in one request.
        This page used to ask for 500 rows ordered by price, which returns the
