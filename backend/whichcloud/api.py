@@ -1213,6 +1213,22 @@ def regions() -> dict:
     return REGIONS
 
 
+# Catalog ordering. Both are fixed SQL fragments chosen by key; `sort` never
+# reaches the query as text.
+#
+# "price" alone is why /prices was wrong: it returns the CHEAPEST rows, so a
+# capped request for the India set stopped at 8 vCPU while the catalog reaches
+# 896. Someone sorting the table by size to find a big instance saw the
+# largest machine as an 8-vCPU box. "size" is the other end of that range: it
+# puts the biggest machines first, so a truncated response loses the cheap
+# rows every other page already quotes rather than the large ones nothing
+# else shows.
+_CATALOG_ORDER = {
+    "price": "price_usd ASC",
+    "size": "vcpu DESC NULLS LAST, price_usd ASC",
+}
+
+
 @app.get("/catalog")
 def catalog(
     region: str = "india",
@@ -1222,7 +1238,8 @@ def catalog(
     arch: str | None = None,
     purchase: str = "ondemand",
     provider: str | None = None,
-    limit: int = Query(100, le=500),
+    sort: str = "price",
+    limit: int = Query(100, le=3000),
 ) -> dict:
     """Browse the price catalog. Powers the comparison table.
 
@@ -1231,6 +1248,13 @@ def catalog(
     """
     if region not in REGIONS:
         raise HTTPException(400, f"unknown region {region!r}; try {sorted(REGIONS)}")
+    # Interpolated into the ORDER BY below, so it is matched against a fixed
+    # map rather than passed through -- a free-text sort key in SQL is an
+    # injection, not a feature.
+    if sort not in _CATALOG_ORDER:
+        raise HTTPException(
+            400, f"unknown sort {sort!r}; try {sorted(_CATALOG_ORDER)}"
+        )
 
     from .pricing.models import provider_region
 
@@ -1260,16 +1284,30 @@ def catalog(
     if arch:
         sql += " AND arch = %(arch)s"
         params["arch"] = arch
-    sql += " ORDER BY price_usd ASC LIMIT %(limit)s"
+    # How many rows MATCH, before the limit truncates them. /prices showed
+    # "500 of 500 machines" under a heading reading "Every machine, and what
+    # it costs", when 500 was simply the cap -- the India compute set is in
+    # the thousands and reaches 896 vCPU, while the 500 cheapest stop at 8.
+    # Someone sorting by vCPU to find a big instance concluded the catalog
+    # was wrong. A total costs one COUNT and lets the page say what it is
+    # actually showing.
+    total_sql = "SELECT count(*) AS n FROM (" + sql + ") AS matched"
+
+    sql += f" ORDER BY {_CATALOG_ORDER[sort]} LIMIT %(limit)s"
 
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
         rows = cur.fetchall()
+        cur.execute(total_sql, params)
+        total = int(cur.fetchone()["n"])
 
     return {
         "region": region,
         "category": category,
         "count": len(rows),
+        #: Rows matching the filters, ignoring `limit`.
+        "total": total,
+        "limit": limit,
         "rows": [
             {
                 "provider": r["provider"],

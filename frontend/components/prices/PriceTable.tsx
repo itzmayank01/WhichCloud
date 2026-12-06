@@ -13,11 +13,19 @@ import { money, type CatalogRow } from "@/lib/api";
  * these prices are real and checkable, and checkable means you can find the
  * row and compare it against the provider's own page.
  *
- * Filtering and sorting happen here rather than on the server. The API caps a
- * response at 500 rows, so the set is small enough to hold, and doing it in
- * the browser means a filter costs nothing and never shows a stale result
+ * Filtering and sorting happen here rather than on the server. The page
+ * fetches the region's whole on-demand set in one request -- a couple of
+ * thousand rows -- so a filter costs nothing and never shows a stale result
  * from a cached fetch.
+ *
+ * The ROWS are paged, though. Handing the browser two thousand <tr> elements
+ * is about eighteen thousand DOM nodes for a table nobody scrolls to the
+ * bottom of; it janks the sort controls on the machines this is meant to run
+ * on. So the data is whole and the rendering is incremental.
  */
+
+/** Rows rendered before "Show more". Enough to fill a tall screen twice. */
+const PAGE = 100;
 
 const CHROME: Record<string, { label: string; logo: string }> = {
   aws: { label: "AWS", logo: "logos:aws" },
@@ -30,15 +38,21 @@ type SortKey = "monthly_usd" | "vcpu" | "memory_gb" | "name";
 export function PriceTable({
   rows,
   region,
+  total,
 }: {
   rows: CatalogRow[];
   region: string;
+  /** How many machines the catalog holds for this region, which is not
+   *  necessarily how many were loaded. Without it the count read
+   *  "500 of 500 machines" when 500 was just the request cap. */
+  total?: number;
 }) {
   const [provider, setProvider] = useState<string>("all");
   const [arch, setArch] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("monthly_usd");
   const [asc, setAsc] = useState(true);
+  const [visible, setVisible] = useState(PAGE);
 
   const providers = useMemo(
     () => [...new Set(rows.map((r) => r.provider))].sort(),
@@ -68,6 +82,16 @@ export function PriceTable({
     });
     return out;
   }, [rows, provider, arch, query, sort, asc]);
+
+  /* Back to the first page when the result set changes. Without this,
+     scrolling to row 900 and then typing a search rendered 900 rows of a
+     ten-row result's worth of relevance -- and kept the window open on every
+     subsequent search. */
+  useEffect(() => {
+    setVisible(PAGE);
+  }, [provider, arch, query, sort, asc]);
+
+  const page = useMemo(() => shown.slice(0, visible), [shown, visible]);
 
   const head = (key: SortKey, label: string, align = "left") => (
     <th
@@ -130,7 +154,19 @@ export function PriceTable({
       </div>
 
       <p className="mt-3 font-mono text-[13px] font-medium text-ink-3">
-        {shown.length.toLocaleString()} of {rows.length.toLocaleString()} machines
+        {/* Three different numbers, and conflating them is what made this
+            line wrong before: what is RENDERED, what MATCHES the filters,
+            and what the region HOLDS. Each gets its own clause, and a clause
+            only appears when its number differs from the one before it. */}
+        {shown.length < rows.length
+          ? `${shown.length.toLocaleString()} of ${rows.length.toLocaleString()} machines match`
+          : `${rows.length.toLocaleString()} machine${rows.length === 1 ? "" : "s"}`}
+        {page.length < shown.length
+          ? ` · showing ${page.length.toLocaleString()}`
+          : ""}
+        {total && total > rows.length
+          ? ` · ${total.toLocaleString()} priced in this region`
+          : ""}
         {" · "}
         {region}
       </p>
@@ -152,7 +188,7 @@ export function PriceTable({
             </tr>
           </thead>
           <tbody>
-            {shown.map((r) => (
+            {page.map((r) => (
               <tr
                 key={`${r.provider}-${r.sku}-${r.region}`}
                 className="border-b border-line last:border-0 hover:bg-sunk"
@@ -196,6 +232,20 @@ export function PriceTable({
           <p className="px-4 py-10 text-center text-[15px] text-ink-3">
             Nothing matches that. Try a shorter search, or a different cloud.
           </p>
+        )}
+
+        {page.length < shown.length && (
+          <div className="border-t border-line px-4 py-3.5 text-center">
+            <button
+              onClick={() => setVisible((v) => v + PAGE * 5)}
+              className="rounded-lg border border-line bg-surface px-4 py-2 font-mono text-[13px] font-medium text-ink-2 transition-colors hover:border-accent hover:text-accent"
+            >
+              Show {Math.min(PAGE * 5, shown.length - page.length).toLocaleString()} more
+              <span className="ml-1.5 text-ink-3">
+                ({(shown.length - page.length).toLocaleString()} left)
+              </span>
+            </button>
+          </div>
         )}
       </div>
     </div>

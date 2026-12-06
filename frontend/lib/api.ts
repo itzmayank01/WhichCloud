@@ -59,7 +59,12 @@ export type CatalogRow = {
 export type Catalog = {
   region: string;
   category: string;
+  /** Rows in THIS response, after `limit`. */
   count: number;
+  /** Rows matching the filters, ignoring `limit`. The page said
+   *  "500 of 500 machines" when 500 was only the cap. */
+  total?: number;
+  limit?: number;
   rows: CatalogRow[];
 };
 

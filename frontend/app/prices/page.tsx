@@ -20,17 +20,37 @@ export const metadata = {
 export default async function PricesPage() {
   let rows: CatalogRow[] = DEFAULT_PRICE_TICKER_ROWS;
   let fetchedAt = "2026-09-09T05:20:27.630370+00:00";
+  let total: number | undefined;
   let failed = false;
 
   try {
     const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("catalog timeout")), 1500),
+      setTimeout(() => reject(new Error("catalog timeout")), 2500),
     );
-    const catalogPromise = api.catalog({ region: "india", limit: 500 });
-    const catalog = await Promise.race([catalogPromise, timeout]);
-    if (catalog.rows?.length) {
-      rows = catalog.rows;
+    /* THE WHOLE REGION, in one request.
+       This page used to ask for 500 rows ordered by price, which returns the
+       500 CHEAPEST machines -- in this region they stop at 8 vCPU, while the
+       catalog reaches 896. Sorting the table by vCPU descending therefore
+       showed an 8-vCPU box as the largest machine on offer, under a heading
+       reading "Every machine, and what it costs". Someone looking for a big
+       instance concluded the catalog was wrong.
+
+       Asking in size bands and merging fixed the ends but still dropped ten
+       mid-range tiers (6, 14, 22-30, 40-52), because each band returns its
+       own cheapest rows. There is no arrangement of capped requests that
+       covers a set without holes, so the cap moved instead: the region's
+       whole on-demand compute set is 2,245 rows and 523KB, served in ~50ms,
+       and the table pages it client-side. `sort=size` so that if the cap
+       ever truncates this again, it truncates the cheap end -- which every
+       other page on the site already quotes -- not the large one. */
+    const response = await Promise.race([
+      api.catalog({ region: "india", sort: "size", limit: 3000 }),
+      timeout,
+    ]);
+    if (response.rows.length) {
+      rows = response.rows;
       fetchedAt = rows[0]?.fetched_at ?? fetchedAt;
+      total = response.total;
     }
   } catch {
     // If backend is waking, use default rows seamlessly
@@ -69,7 +89,7 @@ export default async function PricesPage() {
       ) : (
         <>
           <div className="mt-10">
-            <PriceTable rows={rows} region="Mumbai · ap-south-1 · centralindia · asia-south1" />
+            <PriceTable rows={rows} total={total} region="Mumbai · ap-south-1 · centralindia · asia-south1" />
           </div>
 
           <div className="mt-6 space-y-1.5 font-mono text-[13px] font-medium text-ink-3">
@@ -79,7 +99,14 @@ export default async function PricesPage() {
               cheaper and are used by the engine where a workload allows them.
             </p>
             <p>
-              Showing the first 500 rows the catalog returns for this region.
+              {/* "All" only when it IS all. The cap is 3,000 and this region
+                  holds 2,245, but another region could exceed it, and then
+                  this line would be a false claim rather than a stale one. */}
+              {total && rows.length >= total
+                ? `All ${total.toLocaleString()} machines priced in this region, 1 vCPU to ${Math.max(...rows.map((r) => r.vcpu ?? 0)).toLocaleString()}. Search, filter or sort above to find a size.`
+                : total
+                  ? `The ${rows.length.toLocaleString()} largest of ${total.toLocaleString()} machines priced in this region.`
+                  : `Showing ${rows.length.toLocaleString()} rows for this region.`}
             </p>
           </div>
         </>

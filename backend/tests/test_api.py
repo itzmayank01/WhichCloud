@@ -546,3 +546,73 @@ def test_both_empty_still_says_something():
     from whichcloud.api import _withheld_detail
 
     assert _withheld_detail(_FakePlan("", "")).strip()
+
+
+# ── the catalog's size range ────────────────────────────────────────────
+#
+# /prices is the page the site's whole argument rests on: it is where you
+# check the numbers every other page quotes. It asked for 500 rows and got
+# the 500 CHEAPEST, which in the India set stop at 8 vCPU while the catalog
+# reaches 896 -- so under a heading reading "Every machine, and what it
+# costs", the largest machine on offer appeared to be an 8-vCPU box. These
+# cover the two halves of the fix: an explicit sort, and a total that says
+# how many rows the filters actually matched.
+
+
+def test_an_unknown_sort_is_a_400_not_a_500(client):
+    response = client.get("/catalog", params={"sort": "price_usd; drop table"})
+    assert response.status_code == 400
+    # The key is interpolated into ORDER BY, so a rejected value must never
+    # reach the query. The message names the ones that exist.
+    assert "price" in response.json()["detail"]
+    assert "size" in response.json()["detail"]
+
+
+@needs_db
+def test_sorting_by_size_reaches_the_top_of_the_catalog(client):
+    """The failure this exists for: the big machines were unreachable."""
+    cheapest = client.get("/catalog", params={"limit": 50}).json()["rows"]
+    largest = client.get("/catalog", params={"limit": 50, "sort": "size"}).json()["rows"]
+
+    assert cheapest and largest
+    top_by_price = max(r["vcpu"] or 0 for r in cheapest)
+    top_by_size = max(r["vcpu"] or 0 for r in largest)
+    assert top_by_size > top_by_price, (
+        "sort=size must surface machines the price ordering never reaches"
+    )
+    # Descending, so the first row IS the largest.
+    sizes = [r["vcpu"] or 0 for r in largest]
+    assert sizes == sorted(sizes, reverse=True)
+
+
+@needs_db
+def test_the_default_sort_is_still_cheapest_first(client):
+    """Every other caller relies on it; `sort` must not change the default."""
+    rows = client.get("/catalog", params={"limit": 20}).json()["rows"]
+    explicit = client.get("/catalog", params={"limit": 20, "sort": "price"}).json()
+    assert [r["sku"] for r in rows] == [r["sku"] for r in explicit["rows"]]
+
+
+@needs_db
+def test_total_counts_matches_not_the_page(client):
+    """The count line read "500 of 500 machines" when 500 was the cap."""
+    small = client.get("/catalog", params={"limit": 5}).json()
+    assert small["count"] == 5
+    assert small["limit"] == 5
+    assert small["total"] > small["count"], "total must ignore limit"
+
+    # And it must follow the filters, not report the whole table.
+    filtered = client.get("/catalog", params={"limit": 5, "min_vcpu": 64}).json()
+    assert 0 < filtered["total"] < small["total"]
+
+
+@needs_db
+def test_a_region_can_be_asked_for_whole(client):
+    """/prices loads the region in one request rather than in bands.
+
+    Bands merged by SKU still dropped ten mid-range sizes, because each band
+    returns its own cheapest rows. The cap moved instead.
+    """
+    body = client.get("/catalog", params={"limit": 3000, "sort": "size"}).json()
+    assert body["count"] == body["total"], "the whole set must fit in one page"
+    assert body["count"] > 500, "the old cap was the bug"
