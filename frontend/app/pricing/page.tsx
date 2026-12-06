@@ -23,6 +23,26 @@ interface PlanTier {
     name: string;
     detail?: string;
     highlight?: boolean;
+    /**
+     * This bullet describes something that DOES NOT WORK YET.
+     *
+     * Five of the nine bullets on the $99 Team tier described features
+     * with no implementation behind them: shared workspaces (needs Clerk
+     * Organizations -- nothing in the app is org-scoped), the weekly
+     * FinOps digest and continuous telemetry polling (there is no
+     * scheduler anywhere in the backend), budget threshold alerts,
+     * custom tagging conventions, GitHub PR export, and project revision
+     * history. Checked individually against the source, not assumed.
+     *
+     * They are kept on the page because they are the roadmap and the
+     * tier is sold on it -- but a green check beside something that does
+     * not exist is the page telling a paying person they bought it. The
+     * backend has the same registry for the three that are real
+     * entitlement keys (`plans.Entitlements.NOT_YET_BUILT`, surfaced at
+     * `/billing/plans` as `not_yet_built`) so a feature cannot be
+     * enforced-but-labelled-soon or shipped-but-still-labelled-soon.
+     */
+    comingSoon?: boolean;
   }[];
   notIncluded?: string[];
 }
@@ -43,6 +63,12 @@ const PLANS: PlanTier[] = [
       { name: "Interactive architecture diagram viewer & SVG export" },
       { name: "Single-file starter Terraform preview" },
       { name: "Demo sandbox access in FinOps Live" },
+      // The page sold Free "None" here and listed the Projects Hub under
+      // what Free does NOT get, while plans.py grants it saved_projects=3
+      // and /architecture/save enforces exactly that. The enforced number
+      // is the one a person actually meets, so the page matches it rather
+      // than under-promising a feature they already have.
+      { name: "Save up to 3 architecture projects in your Projects Hub" },
       { name: "Community Discord support" },
     ],
     notIncluded: [
@@ -50,7 +76,7 @@ const PLANS: PlanTier[] = [
       "Live AWS account connection via STS AssumeRole",
       "Automated idle waste detection & 1-click remediation",
       "Multi-environment IaC drift detection (dev/staging/prod)",
-      "Saved architecture projects library",
+      "Bill CSV audit & anomaly detection",
     ],
   },
   {
@@ -92,13 +118,21 @@ const PLANS: PlanTier[] = [
     features: [
       { name: "Connect up to 5 cloud accounts (AWS Organizations / GCP / Azure)", highlight: true },
       { name: "Multi-Environment IaC Studio (/environments) with automated drift sync", highlight: true },
-      { name: "Unlimited saved architecture projects & revision history", highlight: true },
-      { name: "Team workspaces & role-based access control via Clerk Organizations" },
-      { name: "Continuous CloudWatch & Cost Explorer telemetry polling" },
-      { name: "Weekly automated FinOps spend & waste digest reports" },
-      { name: "GitHub PR export & CI/CD pipeline integration" },
-      { name: "Custom tagging conventions & budget threshold alerts" },
+      { name: "Unlimited saved architecture projects", highlight: true },
+      { name: "On-demand CloudWatch & Cost Explorer telemetry" },
+      { name: "GitHub repository import & Terraform drift audit" },
       { name: "Dedicated private Slack channel support with cloud architects" },
+      // Everything below exists on the roadmap and not in the codebase.
+      // Checked one by one: no org-scoping anywhere (Clerk Organizations
+      // is unwired), no scheduler of any kind so nothing can run weekly or
+      // poll continuously, no pull-request creation path, no budget-alert
+      // or tagging-convention code, and no revision table behind saved
+      // projects.
+      { name: "Team workspaces & role-based access control via Clerk Organizations", comingSoon: true },
+      { name: "Weekly automated FinOps spend & waste digest reports", comingSoon: true },
+      { name: "Continuous background telemetry polling & budget threshold alerts", comingSoon: true },
+      { name: "GitHub PR export & CI/CD pipeline integration", comingSoon: true },
+      { name: "Project revision history & rollback", comingSoon: true },
     ],
     notIncluded: [
       "Custom Enterprise Discount Program (EDP) catalog pricing",
@@ -115,13 +149,21 @@ const PLANS: PlanTier[] = [
     ctaHref: "mailto:sales@whichcloud.com?subject=WhichCloud%20Enterprise%20Inquiry",
     features: [
       { name: "Unlimited cloud accounts, AWS Organizations & multi-cloud fleets", highlight: true },
-      { name: "Custom Private Pricing Agreements (PPA) & AWS EDP discount rates", highlight: true },
-      { name: "Custom IaC generators: Terragrunt, Pulumi & CloudFormation", highlight: true },
       { name: "Dedicated VPC peering / self-hosted private backend option" },
-      { name: "SAML 2.0 / Okta / Azure AD enterprise Single Sign-On" },
       { name: "Custom FinOps compliance, SOC 2 and ISO 27001 audit packs" },
       { name: "Dedicated senior cloud architect for quarterly architecture reviews" },
       { name: "99.95% uptime SLA & 1-hour response time guarantee" },
+      // Enterprise is a conversation, not a card -- checkout_allowed is
+      // false for this tier -- so what is negotiated here (an architect's
+      // time, an SLA, compliance paperwork, a private deployment) is a
+      // commitment rather than a code path. These four are not: they are
+      // engineering that does not exist. No Terragrunt, Pulumi or
+      // CloudFormation emitter beside terraform_export.py; no SAML or OIDC
+      // beyond Clerk's own session tokens; and no discount layer over the
+      // catalog, which prices every SKU at public list.
+      { name: "Custom Private Pricing Agreements (PPA) & AWS EDP discount rates", comingSoon: true },
+      { name: "Custom IaC generators: Terragrunt, Pulumi & CloudFormation", comingSoon: true },
+      { name: "SAML 2.0 / Okta / Azure AD enterprise Single Sign-On", comingSoon: true },
     ],
   },
 ];
@@ -130,9 +172,15 @@ const COMPARISON_SECTIONS = [
   {
     title: "Architecture & Sizing Engine",
     items: [
-      { name: "Multi-cloud price catalog (AWS, GCP, Azure)", free: "36,000+ SKUs", pro: "36,000+ SKUs", team: "36,000+ SKUs", ent: "Custom EDP + Catalog" },
+      // Every number in this table is the number plans.py enforces. It was
+      // not: the table sold Free a 5MB bill audit against an enforced 0,
+      // Team 250MB against 200, and "None" saved projects against 3. A
+      // table that promises more than the gate allows turns a correct 402
+      // into a support ticket, so the gate is the source of truth and the
+      // live values are at GET /billing/plans.
+      { name: "Multi-cloud price catalog (AWS, GCP, Azure)", free: "36,000+ SKUs", pro: "36,000+ SKUs", team: "36,000+ SKUs", ent: "36,000+ SKUs" },
       { name: "Monthly architecture estimates", free: "3 / month", pro: "Unlimited", team: "Unlimited", ent: "Unlimited" },
-      { name: "Supported archetypes", free: "Web apps only", pro: "All 7 archetypes", team: "All 7 archetypes", ent: "All + Custom" },
+      { name: "Supported archetypes", free: "Web apps only", pro: "All 7 archetypes", team: "All 7 archetypes", ent: "All 7 archetypes" },
       { name: "Deterministic multi-tier comparison", free: true, pro: true, team: true, ent: true },
       { name: "Interactive visual diagram canvas", free: true, pro: true, team: true, ent: true },
       { name: "Export architecture diagrams (SVG/PNG)", free: true, pro: true, team: true, ent: true },
@@ -147,7 +195,7 @@ const COMPARISON_SECTIONS = [
       { name: "KMS encryption & IAM least-privilege policies", free: false, pro: true, team: true, ent: true },
       { name: "Environment variables & terraform.tfvars", free: false, pro: true, team: true, ent: true },
       { name: "Detailed cost report markdown documentation", free: false, pro: true, team: true, ent: true },
-      { name: "Custom module templates (Terragrunt, Pulumi)", free: false, pro: false, team: false, ent: true },
+      { name: "Custom module templates (Terragrunt, Pulumi)", free: false, pro: false, team: false, ent: "Coming soon" },
     ],
   },
   {
@@ -156,18 +204,18 @@ const COMPARISON_SECTIONS = [
       { name: "AWS STS AssumeRole connection", free: "Demo sandbox", pro: "1 account", team: "5 accounts", ent: "Unlimited" },
       { name: "Real-time waste detection (EBS, NAT, IPs, S3)", free: false, pro: true, team: true, ent: true },
       { name: "1-click Terraform remediation diffs", free: false, pro: true, team: true, ent: true },
-      { name: "Historical bill CSV auditor", free: "5MB max", pro: "50MB max", team: "250MB max", ent: "Direct CUR warehouse" },
-      { name: "Weekly automated spend anomaly digest", free: false, pro: false, team: true, ent: true },
+      { name: "Historical bill CSV auditor", free: false, pro: "50MB max", team: "200MB max", ent: "1GB max" },
+      { name: "Weekly automated spend anomaly digest", free: false, pro: false, team: "Coming soon", ent: "Coming soon" },
     ],
   },
   {
     title: "Multi-Environment Lifecycle & Governance",
     items: [
-      { name: "Multi-Env Studio (dev, staging, prod)", free: false, pro: "Single user", team: "Full multi-env", ent: "Full + Custom envs" },
-      { name: "Live infrastructure drift detection", free: false, pro: "Manual scan", team: "Continuous", ent: "Continuous + alerts" },
+      { name: "Multi-Env Studio (dev, staging, prod)", free: false, pro: "Single user", team: "Full multi-env", ent: "Full multi-env" },
+      { name: "Live infrastructure drift detection", free: false, pro: "Manual scan", team: "Manual scan", ent: "Manual scan" },
       { name: "Environment state locking & rollback simulation", free: false, pro: false, team: true, ent: true },
-      { name: "Saved architecture projects library", free: "None", pro: "Up to 25", team: "Unlimited", ent: "Unlimited" },
-      { name: "Team collaboration & Clerk Organizations", free: false, pro: false, team: true, ent: true },
+      { name: "Saved architecture projects library", free: "Up to 3", pro: "Up to 25", team: "Unlimited", ent: "Unlimited" },
+      { name: "Team collaboration & Clerk Organizations", free: false, pro: false, team: "Coming soon", ent: "Coming soon" },
       { name: "Support SLA", free: "Community", pro: "Priority email (4h)", team: "Dedicated Slack", ent: "Dedicated architect + 1h SLA" },
     ],
   },
@@ -460,14 +508,39 @@ export default function PricingPage() {
                     </div>
                     {plan.features.map((feat, i) => (
                       <div key={i} className="flex items-start gap-2.5 text-[14px] leading-snug">
+                        {/* A check mark is a promise that the thing works
+                            today. Anything still being built gets a clock
+                            and a label instead -- same bullet, different
+                            claim. */}
                         <Icon
-                          icon="heroicons:check-circle-20-solid"
+                          icon={
+                            feat.comingSoon
+                              ? "heroicons:clock-20-solid"
+                              : "heroicons:check-circle-20-solid"
+                          }
                           className={`mt-0.5 h-4 w-4 shrink-0 ${
-                            feat.highlight ? "text-accent" : "text-emerald-500"
+                            feat.comingSoon
+                              ? "text-ink-3"
+                              : feat.highlight
+                                ? "text-accent"
+                                : "text-emerald-500"
                           }`}
                         />
-                        <span className={feat.highlight ? "font-medium text-ink" : "text-ink-2"}>
+                        <span
+                          className={
+                            feat.comingSoon
+                              ? "text-ink-3"
+                              : feat.highlight
+                                ? "font-medium text-ink"
+                                : "text-ink-2"
+                          }
+                        >
                           {feat.name}
+                          {feat.comingSoon && (
+                            <span className="ml-1.5 whitespace-nowrap rounded border border-line bg-sunk px-1.5 py-px align-middle text-[10.5px] font-semibold uppercase tracking-wide text-ink-3">
+                              Coming soon
+                            </span>
+                          )}
                         </span>
                       </div>
                     ))}

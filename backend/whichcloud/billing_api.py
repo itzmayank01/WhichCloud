@@ -97,6 +97,14 @@ def list_plans() -> dict:
             }
             for p in plans.all_plans()
         ],
+        # Entitlement keys that appear in `features` above but have NO
+        # implementation behind them yet. Published rather than kept as a
+        # code comment because `/pricing` renders these bullets and needs
+        # to label them instead of showing a check mark -- and because the
+        # two states ("granted" and "granted but not built") are
+        # indistinguishable in the payload otherwise. `features` says what
+        # the plan grants; this says which of those grants are promises.
+        "not_yet_built": list(plans.Entitlements.NOT_YET_BUILT),
         # Drives the currency toggle. A deployment with no Razorpay keys
         # must not offer INR and then 503 the person who picks it.
         "currencies": payments.available_currencies(),

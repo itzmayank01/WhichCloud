@@ -13,6 +13,7 @@ gives away a paid plan:
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import time
@@ -592,6 +593,37 @@ def test_the_catalog_route_is_public_and_matches_plans_py():
     by_id = {p["id"]: p for p in body["plans"]}
     assert by_id["pro"]["price"]["usd"]["monthly_cents"] == 2_900
     assert by_id["pro"]["price"]["inr"]["monthly_paise"] == 249_000
+
+
+def test_the_catalog_names_which_features_are_not_built_yet():
+    """`/pricing` shows a check mark beside everything a plan grants, and
+    three of those grants have no implementation behind them. The page
+    cannot tell which from `features` alone -- `team_workspaces: true`
+    looks identical whether the workspace exists or not -- so the catalog
+    publishes the registry and the page labels those bullets instead.
+
+    Asserted against `Entitlements.NOT_YET_BUILT` rather than a literal
+    list, because the failure worth catching is the two drifting: a
+    feature that ships and keeps its "coming soon" badge, or one that is
+    quietly removed from the registry while still unbuilt.
+    """
+    from whichcloud.api import app
+
+    body = TestClient(app).get("/billing/plans").json()
+    assert body["not_yet_built"] == list(plans.Entitlements.NOT_YET_BUILT)
+
+    # Every name must be a real entitlement field, or the page is labelling
+    # a bullet that no plan actually grants -- and a typo here would be
+    # invisible: an unknown key simply never matches anything.
+    fields = {f.name for f in dataclasses.fields(plans.Entitlements)}
+    assert set(body["not_yet_built"]) <= fields
+
+    # And each one must still be GRANTED somewhere, otherwise it belongs in
+    # `notIncluded`, not behind a "coming soon" label on a tier being sold.
+    for feature in body["not_yet_built"]:
+        assert any(
+            p["features"].get(feature) for p in body["plans"]
+        ), f"{feature} is sold by no plan; it is not 'coming soon', it is absent"
 
 
 def test_billing_routes_need_a_token():
