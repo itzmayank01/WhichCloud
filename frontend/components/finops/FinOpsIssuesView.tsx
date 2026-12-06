@@ -262,9 +262,12 @@ export function FinOpsIssuesView({
 }: FinOpsIssuesViewProps) {
   const { getToken } = useAuth();
   const p = provider.toLowerCase();
-  const rawList = DEFAULT_ISSUES[p] || DEFAULT_ISSUES.aws;
-
-  const [issues, setIssues] = useState<FinOpsIssue[]>(rawList);
+  /* Same reason as FinOpsResourcesView: this used to open with invented
+     findings ("3 Unattached EBS gp3 Volumes Idle for > 45 Days") against
+     volume ids that do not exist, each with a Remediate button. A waste
+     report nobody's account produced is not a finding. */
+  const [issues, setIssues] = useState<FinOpsIssue[]>([]);
+  const [loadedLive, setLoadedLive] = useState(false);
   const [filterSeverity, setFilterSeverity] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [remediatingId, setRemediatingId] = useState<string | null>(null);
@@ -277,11 +280,16 @@ export function FinOpsIssuesView({
       try {
         const token = await getToken();
         const res = await api.finopsIssues(provider, accountId, token ?? undefined);
-        if (mounted && res?.issues && res.issues.length > 0) {
-          setIssues(res.issues);
+        if (mounted) {
+          setIssues(res?.issues ?? []);
+          setLoadedLive(true);
         }
       } catch (err) {
         console.error("Live issues fetch error:", err);
+        if (mounted) {
+          setIssues(accountId === "demo" ? (DEFAULT_ISSUES[p] || DEFAULT_ISSUES.aws) : []);
+          setLoadedLive(true);
+        }
       }
     })();
 
@@ -430,6 +438,28 @@ export function FinOpsIssuesView({
 
       {/* Issues List */}
       <div className="space-y-3.5">
+        {/* There was no empty branch at all: an empty list rendered
+            nothing, which on a waste-detection page reads as "the page is
+            broken", not "no waste found". */}
+        {filteredIssues.length === 0 && (
+          <div className="rounded-2xl border border-line bg-surface p-10 text-center">
+            <div className="text-[15px] font-bold text-ink">
+              {!loadedLive
+                ? "Scanning for waste…"
+                : issues.length === 0
+                  ? "No waste findings"
+                  : "No findings match these filters"}
+            </div>
+            <p className="mx-auto mt-1 max-w-md text-[12.5px] text-ink-3">
+              {!loadedLive
+                ? "Reading this account's resources and usage."
+                : issues.length === 0
+                  ? "Nothing came back for this account — either it is clean, or no cloud account is connected yet."
+                  : "Clear the search or severity filter to see the rest."}
+            </p>
+          </div>
+        )}
+
         {filteredIssues.map((issue) => {
           const isRemediating = remediatingId === issue.id;
           const isRemediated = !!issue.remediated;

@@ -298,9 +298,19 @@ export function FinOpsResourcesView({
 }: FinOpsResourcesViewProps) {
   const { getToken } = useAuth();
   const p = provider.toLowerCase();
-  const rawList = DEFAULT_RESOURCES[p] || DEFAULT_RESOURCES.aws;
+  /* DELIBERATELY NOT SEEDED with DEFAULT_RESOURCES any more.
+     This list started as invented EC2 instances -- "eks-prod-worker-01",
+     m5.2xlarge, $280.32/mo, 18% utilised -- and was replaced only if the
+     live fetch came back non-empty. So a failed request, an account with
+     nothing in it, or a signed-out visitor saw fabricated infrastructure
+     presented as THEIR OWN, with working Stop and Delete buttons beside
+     each row and a "Delete All" that quotes the savings. Someone could
+     reasonably have concluded they were paying $280 a month for an idle
+     worker that does not exist.
 
-  const [resources, setResources] = useState<CloudResource[]>(rawList);
+     DEFAULT_RESOURCES is kept only as the explicit demo dataset below. */
+  const [resources, setResources] = useState<CloudResource[]>([]);
+  const [loadedLive, setLoadedLive] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -333,11 +343,19 @@ export function FinOpsResourcesView({
       try {
         const token = await getToken();
         const res = await api.finopsResources(provider, accountId, token ?? undefined);
-        if (mounted && res?.resources && res.resources.length > 0) {
-          setResources(res.resources);
+        if (mounted) {
+          // An empty answer is an answer: show nothing, not a fixture.
+          setResources(res?.resources ?? []);
+          setLoadedLive(true);
         }
       } catch (err) {
         console.error("Live resources fetch error:", err);
+        if (mounted) {
+          // The demo account is the one place the sample set is honest,
+          // because the person asked for a demo.
+          setResources(accountId === "demo" ? (DEFAULT_RESOURCES[p] || DEFAULT_RESOURCES.aws) : []);
+          setLoadedLive(true);
+        }
       }
     })();
 
@@ -666,11 +684,33 @@ export function FinOpsResourcesView({
                     <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 mb-3 shadow-inner">
                       <Icon icon="mdi:check-decagram" className="h-6 w-6" />
                     </div>
+                    {/* "have been deleted or terminated" was asserted for
+                        every empty list, including one that was empty
+                        because the fetch had not finished or because no
+                        account was connected. Three different situations
+                        were reported as one, and the one chosen was a
+                        claim about what had happened to someone's
+                        infrastructure. */}
                     <div className="text-[15px] font-bold text-ink">
-                      No Active Provisioned Workloads Found
+                      {!loadedLive
+                        ? "Loading resources…"
+                        : resources.length === 0
+                          ? "No resources to show"
+                          : "No resources match these filters"}
                     </div>
                     <p className="mt-1 text-[12.5px] text-ink-3 max-w-md mx-auto">
-                      All provisioned cloud workloads in account <span className="font-mono font-semibold text-ink-2">{accountId}</span> have been deleted or terminated. Zero monthly idle waste is accruing.
+                      {!loadedLive ? (
+                        <>Reading the live inventory for this account.</>
+                      ) : resources.length === 0 ? (
+                        <>
+                          Nothing came back for account{" "}
+                          <span className="font-mono font-semibold text-ink-2">{accountId}</span>.
+                          Either it has no provisioned workloads, or no cloud
+                          account is connected yet.
+                        </>
+                      ) : (
+                        <>Clear the search or filters to see the rest.</>
+                      )}
                     </p>
                   </td>
                 </tr>
