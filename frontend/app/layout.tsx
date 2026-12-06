@@ -134,6 +134,29 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <ClerkProvider
           signInForceRedirectUrl="/dashboard"
           signUpForceRedirectUrl="/dashboard"
+          /* The sign-in and sign-up cards read "Sign in to My Application"
+             and "Create your account ... to continue to My Application".
+             "My Application" is Clerk's placeholder instance name, and it
+             was the first thing anyone saw after clicking Sign in -- on
+             the page where they decide whether this is a real product.
+             Overridden here rather than left to the Clerk dashboard so
+             the wording ships with the repo and cannot differ between the
+             development and production instances. */
+          localization={{
+            signIn: {
+              start: {
+                title: "Sign in to WhichCloud",
+                subtitle: "Welcome back — pick up where you left off.",
+              },
+            },
+            signUp: {
+              start: {
+                title: "Create your WhichCloud account",
+                subtitle:
+                  "Price an architecture, export Terraform, and track live cloud spend.",
+              },
+            },
+          }}
         >
           <BackendWarmup />
           {/* Gaps and padding tighten below md. At 390px the signed-in header
