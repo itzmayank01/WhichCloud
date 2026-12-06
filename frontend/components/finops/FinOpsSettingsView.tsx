@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
+import { api } from "@/lib/api";
 import { CURRENCIES, CurrencyCode } from "@/lib/currency";
 
 interface FinOpsSettingsViewProps {
@@ -17,37 +19,51 @@ export function FinOpsSettingsView({
   onCurrencyChange,
   accountId = "1243-9821-4412",
 }: FinOpsSettingsViewProps) {
+  const { getToken } = useAuth();
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionSuccess, setConnectionSuccess] = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [anomalyThreshold, setAnomalyThreshold] = useState("15");
   const [slackWebhook, setSlackWebhook] = useState("https://hooks.slack.com/services/T00/B00/XXXX");
   const [emailAlerts, setEmailAlerts] = useState(true);
-  const [savedNotice, setSavedNotice] = useState(false);
 
-  const handleTest = () => {
+  /** Actually ask the cloud, instead of waiting 1.2 seconds and claiming
+   *  success.
+   *
+   *  This used to be a `setTimeout` that always ended in "Telemetry bridge
+   *  verified! All CloudWatch and billing metrics responding normally."
+   *  It told someone whose role had been deleted, whose External ID was
+   *  wrong, or who had never connected an account at all that their
+   *  telemetry was healthy -- which is worse than having no test button,
+   *  because they would then trust the stale numbers on the dashboard.
+   *
+   *  `finopsLive(..., sync=true)` is the same call the dashboard makes to
+   *  refresh, so a success here means exactly what it says. */
+  const handleTest = async () => {
     setTestingConnection(true);
     setConnectionSuccess(false);
-    setTimeout(() => {
-      setTestingConnection(false);
+    setConnectionError(null);
+    try {
+      const token = (await getToken()) ?? undefined;
+      // A real round trip. If the role is gone, the External ID is wrong
+      // or nothing is connected, this throws and the catch below reports
+      // what the backend actually said.
+      await api.finopsLive(provider, accountId, token, true);
       setConnectionSuccess(true);
-      setTimeout(() => setConnectionSuccess(false), 4000);
-    }, 1200);
-  };
-
-  const handleSave = () => {
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 3000);
+      setTimeout(() => setConnectionSuccess(false), 6000);
+    } catch (err) {
+      setConnectionError(
+        err instanceof Error
+          ? err.message
+          : "Could not reach the telemetry bridge.",
+      );
+    } finally {
+      setTestingConnection(false);
+    }
   };
 
   return (
     <div className="mt-6 max-w-4xl space-y-8">
-      {savedNotice && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-[13px] font-medium text-emerald-500 animate-fadeIn">
-          <Icon icon="mdi:check-circle" className="h-4 w-4 shrink-0" />
-          <span>Settings saved successfully.</span>
-        </div>
-      )}
-
       {/* SECTION 1: Display Currency Selection */}
       <div className="rounded-2xl border border-line bg-surface p-6 shadow-xs">
         <div className="border-b border-line pb-4">
@@ -131,7 +147,14 @@ export function FinOpsSettingsView({
         {connectionSuccess && (
           <div className="mt-4 flex items-center gap-2 rounded-xl bg-emerald-500/10 p-3 text-[12.5px] text-emerald-500 font-medium">
             <Icon icon="mdi:check-circle" className="h-4 w-4 shrink-0" />
-            <span>Telemetry bridge verified! All CloudWatch and billing metrics responding normally.</span>
+            <span>Telemetry bridge verified — the account answered and costs were refreshed.</span>
+          </div>
+        )}
+
+        {connectionError && (
+          <div role="alert" className="mt-4 flex items-center gap-2 rounded-xl bg-amber-500/10 p-3 text-[12.5px] font-medium text-amber-700 dark:text-amber-300">
+            <Icon icon="mdi:alert-circle-outline" className="h-4 w-4 shrink-0" />
+            <span>{connectionError}</span>
           </div>
         )}
 
@@ -173,15 +196,34 @@ export function FinOpsSettingsView({
         </div>
       </div>
 
-      {/* SECTION 3: Cost Anomaly Alerts & Webhooks */}
-      <div className="rounded-2xl border border-line bg-surface p-6 shadow-xs">
+      {/* SECTION 3: Cost Anomaly Alerts & Webhooks.
+
+          NOT BUILT, and it now says so. Delivering any of this needs a
+          scheduler, and the backend has none -- which is also why
+          `scheduled_reports` sits in plans.Entitlements.NOT_YET_BUILT and
+          why /pricing labels the weekly digest "coming soon".
+
+          What was here instead: three live-looking inputs and a "Save
+          Preferences" button whose entire implementation was
+          `setSavedNotice(true)` followed by a green "Settings saved
+          successfully." Nothing was sent anywhere and nothing was kept --
+          the values were gone on reload. Someone could set a 15% spike
+          threshold, paste a real Slack webhook, see the success tick, and
+          then never be told about a runaway bill. A control that cannot
+          work is disabled and labelled. */}
+      <div className="rounded-2xl border border-line bg-surface p-6 shadow-xs opacity-80">
         <div className="border-b border-line pb-4">
           <h3 className="text-[17px] font-bold text-ink flex items-center gap-2">
             <Icon icon="mdi:bell-ring-outline" className="h-5 w-5 text-amber-500" />
             Alerting & Webhook Notifications
+            <span className="rounded border border-line bg-sunk px-1.5 py-px text-[10.5px] font-semibold uppercase tracking-wide text-ink-3">
+              Coming soon
+            </span>
           </h3>
           <p className="mt-0.5 text-[13px] text-ink-3">
-            Receive automated alerts whenever sudden spend anomalies or unused instances are detected.
+            Automated alerts for spend anomalies and idle resources are
+            still being built, so nothing is delivered yet. These controls
+            are previewed here and do not save.
           </p>
         </div>
 
@@ -193,7 +235,8 @@ export function FinOpsSettingsView({
                 type="number"
                 value={anomalyThreshold}
                 onChange={(e) => setAnomalyThreshold(e.target.value)}
-                className="w-32 rounded-xl border border-line bg-sunk p-2 font-mono text-[13px] text-ink focus:border-accent focus:outline-none"
+                disabled
+                className="w-32 rounded-xl border border-line bg-sunk p-2 font-mono text-[13px] text-ink focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               />
               <span className="text-ink-3">
                 % jump above trailing 7-day baseline
@@ -207,7 +250,8 @@ export function FinOpsSettingsView({
               type="text"
               value={slackWebhook}
               onChange={(e) => setSlackWebhook(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-line bg-sunk p-2 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
+              disabled
+              className="mt-1 w-full rounded-xl border border-line bg-sunk p-2 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             />
           </div>
 
@@ -218,7 +262,8 @@ export function FinOpsSettingsView({
             </div>
             <button
               onClick={() => setEmailAlerts(!emailAlerts)}
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+              disabled
+              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
                 emailAlerts ? "bg-accent" : "bg-sunk"
               }`}
             >
@@ -231,10 +276,15 @@ export function FinOpsSettingsView({
           </div>
         </div>
 
-        <div className="mt-6 flex justify-end border-t border-line pt-4">
+        <div className="mt-6 flex items-center justify-end gap-3 border-t border-line pt-4">
+          <span className="text-[12px] text-ink-3">
+            Nothing to save yet — alert delivery is not built.
+          </span>
           <button
-            onClick={handleSave}
-            className="rounded-xl bg-accent px-5 py-2 text-[13px] font-semibold text-canvas hover:opacity-90 shadow-2xs"
+            type="button"
+            disabled
+            title="Alert delivery is still being built"
+            className="rounded-xl bg-accent px-5 py-2 text-[13px] font-semibold text-canvas opacity-50 shadow-2xs disabled:cursor-not-allowed"
           >
             Save Preferences
           </button>

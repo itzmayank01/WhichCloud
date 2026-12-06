@@ -3,10 +3,13 @@
 import React, { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
 import {
   api,
   money,
+  ApiError,
+  type UpgradePrompt,
   CLOUDS,
   type CloudId,
   type Option,
@@ -304,6 +307,11 @@ function TerraformStudioContent() {
   const [activeDevTab, setActiveDevTab] = useState<"provider" | "cur" | "import" | "ai">("provider");
   const [copiedCode, setCopiedCode] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  /** How the Pro gate and any other export failure reach the page. Both
+   *  used to arrive as a native alert() containing a status code. */
+  const [zipUpgrade, setZipUpgrade] = useState<UpgradePrompt | null>(null);
+  const [zipError, setZipError] = useState<string | null>(null);
+  const { getToken } = useAuth();
 
   const [importToken, setImportToken] = useState("rprt_1abc23456c7c8a90");
   const [copiedImportCmd, setCopiedImportCmd] = useState(false);
@@ -545,13 +553,20 @@ function TerraformStudioContent() {
 
   const handleDownloadZip = async () => {
     setDownloadingZip(true);
+    setZipUpgrade(null);
+    setZipError(null);
     try {
+      // The full multi-module export is Pro-gated, so it resolves a plan
+      // and needs the session token. It was called without one, so this
+      // button answered 401 for everyone and reported it through a native
+      // alert() reading "export failed: 401".
+      const token = (await getToken()) ?? undefined;
       const blob = await api.describeExportTf({
         description: description.trim() || DEFAULT_WORKLOAD,
         option: selectedOption,
         provider: cloud,
         environment,
-      });
+      }, token);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -569,7 +584,18 @@ function TerraformStudioContent() {
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to generate Terraform ZIP.");
+      // alert() was the only report this had: a blocking native dialog
+      // showing a status code. A plan limit is an offer and gets the
+      // upgrade card; anything else gets an inline message.
+      if (err instanceof ApiError && err.needsUpgrade && err.upgrade) {
+        setZipUpgrade(err.upgrade);
+      } else if (err instanceof ApiError && err.status === 401) {
+        setZipError("Sign in to download the full Terraform project.");
+      } else {
+        setZipError(
+          err instanceof Error ? err.message : "Failed to generate Terraform ZIP.",
+        );
+      }
     } finally {
       setDownloadingZip(false);
     }
@@ -791,6 +817,40 @@ resource "whichcloud_cost_report" "ai_curated_report" {
           </button>
         </div>
       </header>
+
+      {/* The export's refusal, said in the page instead of a native dialog.
+          A plan limit offers the upgrade; a 401 says to sign in; anything
+          else states what went wrong. */}
+      {(zipUpgrade || zipError) && (
+        <div
+          role="alert"
+          className={`flex flex-wrap items-center gap-3 border-b px-5 py-2.5 text-[12.5px] ${
+            zipUpgrade
+              ? "border-accent/30 bg-accent/5 text-ink"
+              : "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+          }`}
+        >
+          <span>{zipUpgrade ? zipUpgrade.detail : zipError}</span>
+          {zipUpgrade && (
+            <Link
+              href={zipUpgrade.upgrade_url}
+              className="rounded-lg bg-accent px-3 py-1 text-[12px] font-semibold text-canvas transition-opacity hover:opacity-90"
+            >
+              Upgrade to {zipUpgrade.plan_name}
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setZipUpgrade(null);
+              setZipError(null);
+            }}
+            className="ml-auto text-[12px] text-ink-3 underline-offset-2 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Subheader: Workload context banner with quick-switch chips and live editor */}
       <div className="border-b border-line/60 bg-surface/50 px-5 py-2 text-[11.5px] text-ink-3">

@@ -85,8 +85,6 @@ export function CostReportView({
 
   // Import Budget Modal matching Image 5
   const [showBudgetModal, setShowBudgetModal] = useState(false);
-  const [budgetUploaded, setBudgetUploaded] = useState(false);
-  const [uploadingBudget, setUploadingBudget] = useState(false);
 
   // Network costs inspection modal
   const [inspectNetworkResource, setInspectNetworkResource] = useState<string | null>(null);
@@ -169,17 +167,13 @@ export function CostReportView({
     }
   };
 
-  const handleSimulateBudgetUpload = () => {
-    setUploadingBudget(true);
-    setTimeout(() => {
-      setUploadingBudget(false);
-      setBudgetUploaded(true);
-      setTimeout(() => {
-        setShowBudgetModal(false);
-        setBudgetUploaded(false);
-      }, 1200);
-    }, 1000);
-  };
+  /* `handleSimulateBudgetUpload` is gone, and the name was accurate: it
+     set a flag, waited a second, and showed "Budget targets imported
+     successfully! Updating forecasts..." -- with no file input anywhere in
+     the dialog to pick a file with, nothing parsed, and no forecast
+     touched. Budget import needs somewhere to store targets and a
+     forecast that reads them; the dialog now says that instead of
+     reporting an import that never happened. */
 
   // Mock instance counts over time for Count Y-Axis mode (matching Image 3)
   const countSeries = [
@@ -224,12 +218,21 @@ export function CostReportView({
             <Icon icon="mdi:upload-outline" className="h-4 w-4 text-accent" />
             <span>Import Budget</span>
           </button>
+          {/* Was `alert("Report configuration saved.")` -- a native dialog
+              announcing a save with no store behind it. Saved report
+              configurations need somewhere to live and a route to put them
+              there; until then the button says so rather than lying. */}
           <button
-            onClick={() => alert("Report configuration saved.")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#7c3aed] px-4 py-1.5 text-[13px] font-semibold text-white shadow-xs hover:bg-[#6d28d9] transition-all"
+            type="button"
+            disabled
+            title="Saved report configurations are still being built"
+            className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg bg-[#7c3aed] px-4 py-1.5 text-[13px] font-semibold text-white opacity-50 shadow-xs"
           >
             <Icon icon="mdi:content-save-outline" className="h-4 w-4" />
             <span>Save as New</span>
+            <span className="rounded bg-white/20 px-1.5 py-px text-[10px] font-bold uppercase tracking-wider">
+              Soon
+            </span>
           </button>
         </div>
       </div>
@@ -386,9 +389,15 @@ export function CostReportView({
             )}
           </div>
 
+          {/* Was an alert() printing a fixed sentence -- "Currency USD,
+              Amortization Enabled, Taxes Included" -- regardless of any
+              actual setting. The real currency control is on the Settings
+              tab and works; this button pointed at nothing. */}
           <button
-            onClick={() => alert("Cost Settings: Currency USD, Amortization Enabled, Taxes Included.")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] font-medium text-ink hover:bg-sunk shadow-2xs"
+            type="button"
+            disabled
+            title="Per-report cost settings are still being built"
+            className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] font-medium text-ink opacity-50 shadow-2xs"
           >
             <Icon icon="mdi:cog-outline" className="h-4 w-4 text-ink-3" />
             <span>Cost Settings</span>
@@ -1054,9 +1063,16 @@ export function CostReportView({
               <Icon icon="mdi:close" className="h-5 w-5" />
             </button>
 
-            <h3 className="text-[18px] font-bold text-ink">Import Budget Data</h3>
+            <h3 className="flex items-center gap-2 text-[18px] font-bold text-ink">
+              Import Budget Data
+              <span className="rounded border border-line bg-sunk px-1.5 py-px text-[10.5px] font-semibold uppercase tracking-wide text-ink-3">
+                Coming soon
+              </span>
+            </h3>
             <p className="mt-2 text-[13px] leading-relaxed text-ink-2">
-              Import multiple budgets by uploading a CSV. Please review the formatting guide before uploading a file.
+              Importing budget targets from a CSV, and tracking spend
+              against them in the forecast, is still being built. Nothing
+              is uploaded here yet.
             </p>
 
             {/* Drag & Drop Upload Zone matching Image 5 */}
@@ -1066,21 +1082,10 @@ export function CostReportView({
                   <path d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                 </svg>
               </div>
-              <div className="mt-4 flex items-center gap-1.5 text-[13px] text-ink-2">
-                <span>Max</span>
-                <span className="rounded bg-accent/20 px-1.5 py-0.5 font-mono text-[11px] font-bold text-accent">
-                  CSV
-                </span>
-                <span>size (500MB)</span>
+              <div className="mt-4 text-[13px] text-ink-2">
+                CSV budget import is not available yet
               </div>
             </div>
-
-            {budgetUploaded && (
-              <div className="mt-4 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-[13px] text-emerald-500 flex items-center gap-2">
-                <Icon icon="mdi:check-circle" className="h-4 w-4" />
-                <span>Budget targets imported successfully! Updating forecasts...</span>
-              </div>
-            )}
 
             {/* Modal Actions */}
             <div className="mt-6 flex justify-end gap-3 pt-2">
@@ -1093,18 +1098,11 @@ export function CostReportView({
               </button>
               <button
                 type="button"
-                onClick={handleSimulateBudgetUpload}
-                disabled={uploadingBudget || budgetUploaded}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#7c3aed] px-5 py-2 text-[13.5px] font-semibold text-white shadow-xs hover:bg-[#6d28d9] disabled:opacity-50 transition-all"
+                disabled
+                title="Budget import is still being built"
+                className="inline-flex cursor-not-allowed items-center gap-2 rounded-lg bg-[#7c3aed] px-5 py-2 text-[13.5px] font-semibold text-white opacity-50 shadow-xs"
               >
-                {uploadingBudget ? (
-                  <>
-                    <Icon icon="line-md:loading-loop" className="h-4 w-4" />
-                    <span>Processing CSV...</span>
-                  </>
-                ) : (
-                  <span>Upload File</span>
-                )}
+                <span>Upload File</span>
               </button>
             </div>
           </div>

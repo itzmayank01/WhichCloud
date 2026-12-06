@@ -1116,14 +1116,33 @@ export const api = {
     return response.blob();
   },
 
-  /** One priced option from `/describe`, as a downloadable Terraform project. */
-  describeExportTf: async (body: Record<string, unknown>): Promise<Blob> => {
+  /** One priced option from `/describe`, as a downloadable Terraform project.
+   *
+   *  This is the Pro-gated export, so unlike the two above it resolves a
+   *  plan and therefore needs the session token. It was called without
+   *  one, so "Download ZIP" answered 401 for everybody and the page put
+   *  the string "export failed: 401" in a native alert() box. */
+  describeExportTf: async (
+    body: Record<string, unknown>,
+    token?: string,
+  ): Promise<Blob> => {
     const response = await fetchThroughWake(`${BASE}/describe/export.tf`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`export failed: ${response.status}`);
+    if (!response.ok) {
+      // A ZIP endpoint still answers JSON when it refuses, and the 402
+      // body carries the upgrade prompt the page should be showing
+      // instead of a status code.
+      const errBody = await response.json().catch(() => ({}));
+      throw new ApiError(
+        errorMessage(errBody, "Could not build that Terraform project."),
+        response.status,
+        [],
+        errorUpgrade(errBody),
+      );
+    }
     return response.blob();
   },
 
