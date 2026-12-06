@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
 import {
   iacApi,
@@ -239,6 +240,27 @@ export default function EnvironmentsPage() {
     environments[0] ||
     DEFAULT_IAC_ENVIRONMENTS[0];
 
+  /* These four endpoints MUTATE the environment, and until now they were
+     reachable by anyone: the client sent a fixed "whichcloud-iac-admin-key"
+     that was a literal in this bundle, and the server granted admin to any
+     string containing "admin" -- or to no credential at all. The key is
+     gone from the browser; the caller's own Clerk session goes instead,
+     and a signed-out visitor gets a refusal they can act on rather than a
+     silent admin. Reads stay public, so this page still renders for
+     everyone. */
+  const { getToken } = useAuth();
+
+  const refusalLine = (err: unknown): string => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/403|Forbidden/i.test(msg)) {
+      return "[DENIED] Sign in to run this action — reading is open, changing an environment is not.";
+    }
+    if (/401|Unauthorized|Invalid session|Unknown API key/i.test(msg)) {
+      return "[DENIED] This deployment did not accept that credential.";
+    }
+    return `[ERROR] ${msg}`;
+  };
+
   // Actions
   const handleDeploy = async (dryRun: boolean = false) => {
     try {
@@ -253,12 +275,12 @@ export default function EnvironmentsPage() {
         parameter_overrides: {
           desired_capacity: selectedEnv.parameters.desired_capacity,
         },
-      });
+      }, (await getToken()) ?? undefined);
 
       setConsoleLogs(dep.execution_logs);
       await loadData();
     } catch (err: any) {
-      setConsoleLogs((prev) => [...prev, `[ERROR] Deployment failed: ${err.message}`]);
+      setConsoleLogs((prev) => [...prev, refusalLine(err)]);
     } finally {
       setActionInProgress(null);
     }
@@ -275,12 +297,12 @@ export default function EnvironmentsPage() {
       const dep = await iacApi.rollback({
         environment_name: selectedEnvName,
         reason: "User initiated safe state reversion from WhichCloud UI",
-      });
+      }, (await getToken()) ?? undefined);
 
       setConsoleLogs(dep.execution_logs);
       await loadData();
     } catch (err: any) {
-      setConsoleLogs((prev) => [...prev, `[ERROR] Rollback failed: ${err.message}`]);
+      setConsoleLogs((prev) => [...prev, refusalLine(err)]);
     } finally {
       setActionInProgress(null);
     }
@@ -292,7 +314,7 @@ export default function EnvironmentsPage() {
       const audit = await iacApi.detectDrift({
         environment_name: selectedEnvName,
         auto_remediate: autoRemediate,
-      });
+      }, (await getToken()) ?? undefined);
       setDriftReport(audit);
       setConsoleLogs([
         `[DRIFT-SCAN] Checked ${selectedEnvName} infrastructure state.`,
@@ -301,7 +323,7 @@ export default function EnvironmentsPage() {
       ]);
       await loadData();
     } catch (err: any) {
-      setConsoleLogs((prev) => [...prev, `[ERROR] Drift scan failed: ${err.message}`]);
+      setConsoleLogs((prev) => [...prev, refusalLine(err)]);
     } finally {
       setActionInProgress(null);
     }
@@ -313,7 +335,7 @@ export default function EnvironmentsPage() {
       const result = await iacApi.simulateFailure({
         environment_name: selectedEnvName,
         scenario_type: scenario,
-      });
+      }, (await getToken()) ?? undefined);
       setFailureReport(result);
       setConsoleLogs([
         `[CHAOS-TEST] Injected failure scenario: ${scenario}`,
@@ -323,7 +345,7 @@ export default function EnvironmentsPage() {
       ]);
       await loadData();
     } catch (err: any) {
-      setConsoleLogs((prev) => [...prev, `[ERROR] Failure simulation failed: ${err.message}`]);
+      setConsoleLogs((prev) => [...prev, refusalLine(err)]);
     } finally {
       setActionInProgress(null);
     }

@@ -72,6 +72,26 @@ services:
         sync: false
       - key: WHICHCLOUD_ALLOWED_ORIGIN_REGEX
         sync: false
+      # ---- Multi-Environment IaC (/api/iac/*) -------------------------
+      #
+      # Issued keys, as comma-separated `key:role` pairs, e.g.
+      #   "k1:admin,k2:devops,k3:viewer"
+      # Compared in full and in constant time. Leave unset and NO key opens
+      # anything, which is the safe reading of "none were issued".
+      #
+      # What this replaced: the role came from `if "admin" in key`, so any
+      # string containing the word was an admin credential -- as was any
+      # non-empty Bearer token, `?role=admin`, and sending nothing at all.
+      # Reads are public by design (the /environments page signs nobody
+      # in); deploy, rollback, drift scans and failure injection are not.
+      - key: WHICHCLOUD_IAC_API_KEYS
+        sync: false
+      # DO NOT SET THIS IN PRODUCTION. It lets an unauthenticated caller
+      # mutate environments, for a walkthrough where nobody can sign in.
+      # It exists so that opening the demo is a decision someone makes
+      # rather than the default it used to be.
+      - key: WHICHCLOUD_IAC_OPEN_DEMO
+        sync: false
       # This deployment's OWN AWS identity -- read directly by the `aws`
       # CLI at runtime (connections/aws_live.py shells out to it) and used
       # to call sts:AssumeRole into each caller's own role. Never baked

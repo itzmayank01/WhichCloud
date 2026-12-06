@@ -72,16 +72,16 @@ export default function ProjectsPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Accounts state
-  const [connectedAccounts, setConnectedAccounts] = useState<ConnectedAccount[]>([
-    {
-      account_id: "demo",
-      provider: "aws",
-      role_arn: "arn:aws:iam::demo:role/WhichCloudCostRole",
-      status: "connected",
-      primary_region: "us-east-1",
-      last_sync: "Just now",
-    },
-  ]);
+  /* Started as a seeded `account_id: "demo"` row, which meant the
+     "Connected Accounts" tile read 1 for a signed-out visitor who had
+     connected nothing -- next to a caption hardcoded to "1 live STS
+     telemetry connection" that said 1 whatever the number above it was.
+     Empty until the real list arrives. */
+  const [connectedAccounts, setConnectedAccounts] = useState<ConnectedAccount[]>([]);
+  /** Real monthly spend for the connected account, once it answers.
+   *  Null while unknown -- the tile shows a dash or an ellipsis rather
+   *  than inventing a figure. */
+  const [trackedSpend, setTrackedSpend] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -121,6 +121,24 @@ export default function ProjectsPage() {
             } catch (err) {
               console.warn("Could not load user connections:", err);
             }
+
+            // The spend figure in the fourth tile. Best-effort: a failure
+            // leaves it unknown, which the tile renders honestly, rather
+            // than falling back to a number.
+            try {
+              const mine = await api.myConnections(token);
+              const aws = mine.connections.find(
+                (c) => c.provider === "aws" && c.account_id,
+              );
+              if (aws) {
+                const live = await api.finopsLive("aws", aws.account_id, token);
+                if (mounted && live?.summary) {
+                  setTrackedSpend(money(live.summary.total_monthly_usd, 2));
+                }
+              }
+            } catch (err) {
+              console.warn("Could not load tracked spend:", err);
+            }
           }
         }
       } catch (e) {
@@ -145,7 +163,11 @@ export default function ProjectsPage() {
       await api.deleteArchitecture(id, token);
       setSaved((prev) => prev.filter((p) => p.id !== id));
     } catch (err) {
-      alert("Could not delete architecture.");
+      setError(
+        err instanceof Error
+          ? `Could not delete that architecture: ${err.message}`
+          : "Could not delete that architecture.",
+      );
     }
   }
 
@@ -201,10 +223,14 @@ export default function ProjectsPage() {
             <Icon icon="heroicons:folder-20-solid" className="h-5 w-5 text-accent" />
           </div>
           <div className="mt-3 font-mono text-[28px] font-bold text-ink">
-            {allProjectsCount}
+            {isSignedIn ? saved.length : "—"}
           </div>
           <div className="mt-1 text-[12px] text-ink-2">
-            {saved.length > 0 ? "Saved in your account" : "Starter template projects"}
+            {!isSignedIn
+              ? "Sign in to see your saved projects"
+              : saved.length > 0
+                ? "Saved in your account"
+                : "Nothing saved yet — the cards below are templates"}
           </div>
         </div>
 
@@ -214,10 +240,14 @@ export default function ProjectsPage() {
             <Icon icon="heroicons:server-stack-20-solid" className="h-5 w-5 text-emerald-500" />
           </div>
           <div className="mt-3 font-mono text-[28px] font-bold text-ink">
-            {connectedAccounts.length}
+            {isSignedIn ? connectedAccounts.length : "—"}
           </div>
           <div className="mt-1 text-[12px] text-ink-2">
-            1 live STS telemetry connection
+            {!isSignedIn
+              ? "Sign in to see your connections"
+              : connectedAccounts.length === 0
+                ? "No cloud account connected yet"
+                : `${connectedAccounts.length} live STS telemetry connection${connectedAccounts.length === 1 ? "" : "s"}`}
           </div>
         </div>
 
@@ -227,10 +257,10 @@ export default function ProjectsPage() {
             <Icon icon="heroicons:cube-transparent-20-solid" className="h-5 w-5 text-sky-500" />
           </div>
           <div className="mt-3 font-mono text-[28px] font-bold text-ink">
-            3 Active
+            3
           </div>
           <div className="mt-1 text-[12px] text-ink-2">
-            dev · staging · production
+            dev · staging · production lanes
           </div>
         </div>
 
@@ -239,11 +269,18 @@ export default function ProjectsPage() {
             <span className="text-[13px] font-medium uppercase tracking-wider">Monthly Spend Tracked</span>
             <Icon icon="heroicons:banknotes-20-solid" className="h-5 w-5 text-amber-500" />
           </div>
+          {/* Was a hardcoded "$843.99" with "~24% estimated waste
+              identified" under it, shown to everyone including signed-out
+              visitors who had never connected anything. A made-up figure
+              in a tile labelled "Monthly Spend Tracked" is the one number
+              on this page a person would quote to someone else. */}
           <div className="mt-3 font-mono text-[28px] font-bold text-ink">
-            $843.99
+            {connectedAccounts.length > 0 ? trackedSpend ?? "…" : "—"}
           </div>
           <div className="mt-1 text-[12px] text-ink-2">
-            ~24% estimated waste identified
+            {connectedAccounts.length > 0
+              ? "From your connected account"
+              : "Connect an account to track spend"}
           </div>
         </div>
       </div>

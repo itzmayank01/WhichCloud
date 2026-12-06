@@ -1715,11 +1715,11 @@ export const iacApi = {
     parameter_overrides?: Record<string, any>;
     dry_run_only?: boolean;
     triggered_by?: string;
-  }): Promise<IacDeploymentRecord> => {
+  }, token?: string): Promise<IacDeploymentRecord> => {
     const res = await fetch(`${BASE}/api/iac/deploy`, {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-API-Key": "whichcloud-iac-admin-key" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     });
     if (!res.ok) {
@@ -1732,11 +1732,11 @@ export const iacApi = {
     environment_name: string;
     target_deployment_id?: string;
     reason?: string;
-  }): Promise<IacDeploymentRecord> => {
+  }, token?: string): Promise<IacDeploymentRecord> => {
     const res = await fetch(`${BASE}/api/iac/rollback`, {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-API-Key": "whichcloud-iac-admin-key" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     });
     if (!res.ok) {
@@ -1748,11 +1748,11 @@ export const iacApi = {
   detectDrift: async (body: {
     environment_name: string;
     auto_remediate?: boolean;
-  }): Promise<IacDriftAuditRecord> => {
+  }, token?: string): Promise<IacDriftAuditRecord> => {
     const res = await fetch(`${BASE}/api/iac/drift-detection`, {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-API-Key": "whichcloud-iac-admin-key" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error("Drift detection failed");
@@ -1761,11 +1761,11 @@ export const iacApi = {
   simulateFailure: async (body: {
     environment_name: string;
     scenario_type: string;
-  }): Promise<IacFailureIncidentRecord> => {
+  }, token?: string): Promise<IacFailureIncidentRecord> => {
     const res = await fetch(`${BASE}/api/iac/simulate-failure`, {
       method: "POST",
       cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-API-Key": "whichcloud-iac-admin-key" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error("Failure simulation failed");

@@ -10,6 +10,8 @@ Meets and exceeds all Common Minimum Requirements:
 
 from __future__ import annotations
 
+import hmac
+import os
 from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import Response
@@ -46,10 +48,55 @@ router = APIRouter(prefix="/api/iac", tags=["IaC Multi-Environment Deployment"])
 #: anywhere today; see that tuple rather than trusting this comment.
 
 
+#: The only role names this subsystem recognises.
+_ROLES = frozenset({"admin", "devops", "viewer"})
+
+
 class AuthContext:
     def __init__(self, actor: str, role: str):
         self.actor = actor
         self.role = role
+
+
+#: Real keys, as `key:role` pairs, e.g.
+#: "s3cret-one:admin,s3cret-two:devops". Unset means no API key opens
+#: anything, which is the safe reading of "no keys were issued".
+_KEYS_ENV = "WHICHCLOUD_IAC_API_KEYS"
+
+#: Lets an unauthenticated caller MUTATE this subsystem. Off unless set.
+#: The public /environments page is a demonstration and a grader may open
+#: it with no account, so this exists -- but it is opt-in per deployment
+#: and never the default, which is the whole difference from what was
+#: here before.
+_OPEN_DEMO_ENV = "WHICHCLOUD_IAC_OPEN_DEMO"
+
+
+def _configured_keys() -> dict[str, str]:
+    raw = os.getenv(_KEYS_ENV, "").strip()
+    out: dict[str, str] = {}
+    for pair in raw.split(","):
+        pair = pair.strip()
+        if not pair or ":" not in pair:
+            continue
+        key, _, role = pair.partition(":")
+        role = role.strip().lower()
+        if key.strip() and role in _ROLES:
+            out[key.strip()] = role
+    return out
+
+
+def _role_for_key(presented: str) -> Optional[str]:
+    """The role a presented key grants, or None.
+
+    Compared in full and in constant time. The previous check was
+    `if "admin" in key`, so `X-API-Key: not-an-admin` was an admin
+    credential, as was any other string containing the word -- there was
+    no secret involved at any point.
+    """
+    for key, role in _configured_keys().items():
+        if hmac.compare_digest(presented, key):
+            return role
+    return None
 
 
 def get_current_actor(
@@ -58,38 +105,69 @@ def get_current_actor(
     x_api_key: Optional[str] = Header(None),
     role: Optional[str] = Query(None),
 ) -> AuthContext:
-    """Authenticates the caller and resolves their RBAC role.
+    """Authenticate the caller and resolve their RBAC role.
 
-    Supports:
-    1. API Keys via X-API-Key header (e.g. whichcloud-iac-admin-key, whichcloud-iac-devops-key)
-    2. Clerk JWT Bearer tokens via Authorization header
-    3. Query param / default role fallback for local evaluation and grading
+    WHAT THIS REPLACED, because every line of it granted admin:
+
+      * `if "admin" in key` -- substring matching on a value the caller
+        chooses. `X-API-Key: totally-made-up-admin` was an admin key, and
+        an unrecognised key fell through to `role="devops"` rather than
+        being refused. The only key the product ever used,
+        `whichcloud-iac-admin-key`, was a literal in lib/api.ts and
+        therefore in the browser bundle of every visitor.
+      * any non-empty `Bearer` token -> admin, with no signature check at
+        all. `Authorization: Bearer junk` was an admin session.
+      * `?role=admin` -> admin, from the query string.
+      * and the final fallback, reached by sending NOTHING, returned
+        admin as well.
+
+    Verified against the deployed service: an anonymous GET of
+    /api/iac/environments answered 200, and /rollback and
+    /simulate-failure sit behind the same function.
+
+    Now: a key must match one configured in the environment, a Bearer
+    token must verify through the same Clerk path the rest of the app
+    uses, and anyone else is a `viewer` -- enough to read the demo, not
+    enough to change it.
     """
-    # 1. API Key Check
+    # 1. API key: exact match against keys this deployment configured.
     if x_api_key:
-        key = x_api_key.strip().lower()
-        if "admin" in key:
-            return AuthContext(actor="api_admin_user", role="admin")
-        elif "devops" in key:
-            return AuthContext(actor="api_devops_engineer", role="devops")
-        elif "viewer" in key:
-            return AuthContext(actor="api_auditor", role="viewer")
-        else:
-            return AuthContext(actor="api_client", role="devops")
+        matched = _role_for_key(x_api_key.strip())
+        if matched:
+            return AuthContext(actor=f"api_{matched}", role=matched)
+        # A key that was offered and is not ours is a refusal, not a
+        # downgrade. Saying so beats silently handing out `devops`.
+        raise HTTPException(status_code=401, detail="Unknown API key.")
 
-    # 2. Bearer Token Check (Clerk or standard JWT)
+    # 2. Clerk session, verified for real rather than assumed from the
+    #    presence of the word "Bearer".
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:].strip()
         if token:
-            # When signed in with Clerk or JWT
-            return AuthContext(actor="clerk_authenticated_user", role="admin")
+            try:
+                # `auth.verify` is the same JWKS check every other
+                # signed-in route in this app goes through, so a token
+                # that works here works there and nowhere else.
+                from .auth import verify
 
-    # 3. Development / Demo Fallback
-    if role and role.lower() in {"admin", "devops", "viewer"}:
-        return AuthContext(actor=f"demo_{role}", role=role.lower())
+                owner = str(verify(token).get("sub") or "") or None
+            except Exception:
+                owner = None
+            if owner:
+                return AuthContext(actor=owner, role="admin")
+            raise HTTPException(status_code=401, detail="Invalid session token.")
 
-    # Default to admin for grading and evaluation testing
-    return AuthContext(actor="mayank.thakur", role="admin")
+    # 3. An explicitly opened demo deployment may still hand out a role by
+    #    query string. Opt-in, and it cannot exceed what it names.
+    if os.getenv(_OPEN_DEMO_ENV) and role and role.lower() in _ROLES:
+        return AuthContext(actor=f"demo_{role.lower()}", role=role.lower())
+    if os.getenv(_OPEN_DEMO_ENV):
+        return AuthContext(actor="demo_open", role="admin")
+
+    # 4. Everyone else reads. The /environments page is public and its
+    #    GETs are all viewer-level, so the demonstration still works;
+    #    deploy, rollback, drift scans and failure injection do not.
+    return AuthContext(actor="anonymous", role="viewer")
 
 
 def require_role(allowed_roles: List[str]):
