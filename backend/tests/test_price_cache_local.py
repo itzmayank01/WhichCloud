@@ -25,8 +25,34 @@ from whichcloud.pricing import cache
 
 
 @pytest.fixture(autouse=True)
-def cold_cache():
+def cold_cache(monkeypatch):
+    """No Redis -- enforced, not merely hoped for.
+
+    The docstring above says "these run with no Redis", and nothing here
+    made that true: `cache.get` falls through to Redis on a local miss,
+    so with the dev container up (infra/docker-compose.yml starts one, and
+    start_all.sh starts that) four of these tests failed. Not flakily --
+    deterministically, and only on a machine where the cache the project
+    ships actually works:
+
+      * `reset()` drops the client handle and the local dict and leaves
+        every Redis row in place, so `test_reset_clears_it` read its value
+        straight back out of Redis on the next connect;
+      * a monkeypatched `time.time` does not advance a Redis TTL, so the
+        entry `test_it_expires` expired locally was still served;
+      * an entry evicted from the bounded local dict is still in Redis,
+        so `test_it_is_bounded` found `sku-0` alive;
+      * and the very first assertion, that a key starts absent, met a
+        value the running dev server had cached hours earlier.
+
+    Tests that pass only while a container happens to be DOWN are not
+    testing the no-Redis tier, they are testing the absence of Redis.
+    Patching `_connect` pins the configuration each assertion is about.
+    The Redis path has its own file, tests/test_price_cache.py, which
+    skips when there is no server -- that split is the point.
+    """
     cache.reset()
+    monkeypatch.setattr(cache, "_connect", lambda: None)
     yield
     cache.reset()
 

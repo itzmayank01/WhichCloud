@@ -268,7 +268,17 @@ def test_verify_fails_honestly_when_nothing_recognisable_is_found(monkeypatch):
 
 
 @needs_db
-def test_route_never_saves_the_github_token(client, monkeypatch):
+def test_route_never_saves_the_github_token(
+    client, monkeypatch, everyone_on_a_paid_plan
+):
+    """`/api/connections/verify` is plan-gated now, and this test is about
+    where a token ends up, not about who may call the route. The paid-plan
+    fixture is the identity-preserving one on purpose: it patches only the
+    subscription lookup, so `test-owner` is still `test-owner` and the
+    assertion below still proves the token never reaches storage. The
+    gate itself is proven in test_billing.py, by tests that do not have
+    this fixture.
+    """
     tf = '''
     module "compute" {
       source        = "terraform-aws-modules/autoscaling/aws"

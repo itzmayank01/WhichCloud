@@ -482,14 +482,27 @@ def test_saving_requires_a_description(client):
 
 @needs_db
 def test_an_untitled_save_is_named_from_its_description(client):
-    """A list of "Untitled" is not a list."""
+    """A list of "Untitled" is not a list.
+
+    The delete at the end is not politeness. This test writes to the real
+    dev Postgres under a fixed owner, and it was the only save test here
+    that did not clean up after itself -- `user_t` had accumulated 302
+    identical rows dating back to August. Harmless until
+    `/architecture/save` started enforcing the "3 saved projects" cap Free
+    is sold with, at which point the suite's own litter made the fourth
+    run of this test fail with a 402. A test that leaves rows behind is a
+    test whose outcome depends on how many times it has run before.
+    """
     _as("user_t")
     body = client.post(
         "/architecture/save",
         json={"title": "", "description": "a multi-region shop"},
     ).json()
-    assert body["title"] == "a multi-region shop"
-    _anonymous()
+    try:
+        assert body["title"] == "a multi-region shop"
+    finally:
+        client.delete(f"/architecture/saved/{body.get('id')}")
+        _anonymous()
 
 
 # ── the withheld reason, said once ──
