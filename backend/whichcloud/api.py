@@ -1948,7 +1948,10 @@ def _plan_topology(tier, archetype: str) -> dict:
 
 
 @app.post("/plan")
-def plan_endpoint(body: DescribeIn) -> dict:
+def plan_endpoint(
+    body: DescribeIn,
+    ctx: entitlements.PlanContext = Depends(entitlements.optional_plan_context),
+) -> dict:
     """The reasoning-layer contract: a description in, three compliant tiers out.
 
     Separate from /describe rather than replacing it. /describe still
@@ -1956,13 +1959,24 @@ def plan_endpoint(body: DescribeIn) -> dict:
     the price index is built around. This answers "what should I build,
     given what I told you" -- and it refuses to price anything that fails
     a stated requirement, which is a different promise.
+
+    A different promise, but the same product and the same planner run, so
+    the same allowance: ungated, this answered three priced architectures
+    without limit while /describe refused at five, which made the allowance
+    a property of one route rather than of the service.
     """
     from whichcloud import plan as planning
 
-    try:
-        result = planning.build(body.description)
-    except AssertionError as exc:  # a tier was generated non-compliant
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    with entitlements.consume_quota(
+        ctx, entitlements.ESTIMATES, "estimates_per_month", "architecture estimates"
+    ) as quota:
+        try:
+            result = planning.build(body.description)
+        except AssertionError as exc:  # a tier was generated non-compliant
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        if result.priced:
+            # Only a priced answer costs a unit. A refusal is not a product.
+            quota.keep()
 
     constraints = result.constraints
     return {
@@ -2080,13 +2094,28 @@ def plan_endpoint(body: DescribeIn) -> dict:
 
 
 @app.post("/plan/export.tf")
-def plan_export_terraform_route(body: PlanExportIn):
+def plan_export_terraform_route(
+    body: PlanExportIn,
+    ctx: entitlements.PlanContext = Depends(
+        entitlements.require_feature(
+            "terraform_zip", "The full production Terraform export"
+        )
+    ),
+):
     """One tier of `/plan`, as a downloadable Terraform project.
 
     Re-runs the same planner rather than accepting a spec from the client,
     for the same reason `/architecture/export.svg` re-runs extraction: the
     server is the only thing that has actually priced anything, so it is
     the only thing that gets to decide what the SKUs were.
+
+    Gated identically to `/describe/export.tf`, which it duplicates. It had
+    no dependency at all: anonymously it answered 200 with the whole ZIP --
+    main.tf, variables.tf, outputs.tf and environments/{dev,prod}.tfvars,
+    the last of which /pricing marks `free: false` by name -- while the
+    route next door refused the same caller with a 401. Two routes that
+    return the same bytes need the same gate; this is the one that was
+    forgotten.
     """
     from fastapi.responses import Response
 
@@ -2429,10 +2458,29 @@ def describe_export_terraform_route(
     )
 
 
+#: What a plan without `terraform_zip` may read. /pricing sells Free a
+#: "Single-file starter Terraform preview", and marks "Environment variables
+#: & terraform.tfvars" and the multi-module production export as Pro and up.
+#: main.tf is the root -- the architecture, readable -- and withholding the
+#: modules and tfvars is what makes the Pro export a different thing.
+_TF_PREVIEW_FILES = ("main.tf",)
+
+
 @app.post("/describe/terraform/inspect")
-def describe_terraform_inspect_route(body: DescribeExportIn):
+def describe_terraform_inspect_route(
+    body: DescribeExportIn,
+    ctx: entitlements.PlanContext = Depends(entitlements.optional_plan_context),
+):
     """Returns the generated Terraform files as a JSON dictionary {filename: content},
     along with architecture metadata, cost report template, and WhichCloud provider configuration.
+
+    Entitlements, because this route had none and `/describe/export.tf` next
+    door refuses anonymous callers with a 401. Anonymously, this returned all
+    fifteen files -- the multi-module export, variables.tf, terraform.tfvars
+    and environments/*.tfvars -- which is everything /pricing sells from Pro
+    up, and it ran the planner without touching the estimate allowance, so it
+    was also unlimited. /terraform calls it on every page load, so the whole
+    paid export was free for the price of opening the page.
     """
     from datetime import datetime, timezone
     from . import terraform_export, terraform_export_azure, terraform_export_gcp
@@ -2440,6 +2488,15 @@ def describe_terraform_inspect_route(body: DescribeExportIn):
     description = body.description.strip() if body.description else ""
     if not description:
         raise HTTPException(400, "Workload description cannot be empty.")
+
+    # Checked, not consumed: /describe spends the unit for this description,
+    # and /terraform fires both routes from separate effects for the same
+    # text. Charging here too would cost two of three monthly estimates for
+    # one page load; charging nowhere, which is what this was, made the
+    # allowance meaningless the moment anyone found this route.
+    entitlements.check_quota(
+        ctx, entitlements.ESTIMATES, "estimates_per_month", "architecture estimates"
+    )
 
     provider = (body.provider or "aws").strip().lower()
     generators = {
@@ -2807,8 +2864,21 @@ backup_retention_days = 30
         for o in (options if "options" in locals() else [])
     ]
 
+    # The paywall. Everything above generated the full project, because the
+    # cost report and the options list are built from it; what a caller
+    # RECEIVES is decided here, once, in one place.
+    withheld: list[str] = []
+    if not ctx.entitlements.terraform_zip:
+        withheld = sorted(k for k in files if k not in _TF_PREVIEW_FILES)
+        files = {k: v for k, v in files.items() if k in _TF_PREVIEW_FILES}
+
     return {
         "files": files,
+        #: Named rather than silently dropped. A file tree that is quietly
+        #: one file long reads as a broken generator; the page needs to be
+        #: able to say what the full export contains and what unlocks it.
+        "withheld": withheld,
+        "preview_only": bool(withheld),
         "option": body.option or "Most optimized",
         "provider": provider,
         "environment": body.environment,

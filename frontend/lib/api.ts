@@ -1048,8 +1048,15 @@ export const api = {
   /* No cache. A plan is the answer to one description; serving a stale one
      for a different description is the failure this whole layer exists to
      avoid. */
-  plan: (body: Record<string, unknown>, signal?: AbortSignal) =>
-    post<Plan>("/plan", body, undefined, undefined, signal),
+  plan: (
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    /** The Clerk session token. The route spends an estimate from the
+     *  caller's allowance, so without this a paying subscriber is billed
+     *  against the shared anonymous IP bucket instead of their own -- and
+     *  runs out at the trial limit while their plan says unlimited. */
+    token?: string,
+  ) => post<Plan>("/plan", body, undefined, token, signal),
 
   /** A question about the architecture on screen, answered against its bill.
    *
@@ -1110,14 +1117,34 @@ export const api = {
     return response.text();
   },
 
-  /** One priced tier as a downloadable Terraform project. */
-  planExportTf: async (body: Record<string, unknown>): Promise<Blob> => {
+  /** One tier of `/plan`, as a downloadable Terraform project.
+   *
+   *  The same Pro-gated export as `describeExportTf` below, by the other
+   *  route -- so it needs the session token for the same reason. The route
+   *  had no gate at all and this call sent no token, which between them
+   *  handed the whole production ZIP to anonymous callers; with the gate on
+   *  and no token it would answer 401 for everybody, and the only thing the
+   *  button could say was "export failed: 401". */
+  planExportTf: async (
+    body: Record<string, unknown>,
+    token?: string,
+  ): Promise<Blob> => {
     const response = await fetchThroughWake(`${BASE}/plan/export.tf`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...bearer(token) },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`export failed: ${response.status}`);
+    if (!response.ok) {
+      // A ZIP endpoint still answers JSON when it refuses, and that body
+      // carries the upgrade prompt the page should show instead of a code.
+      const errBody = await response.json().catch(() => ({}));
+      throw new ApiError(
+        errorMessage(errBody, "Could not build that Terraform project."),
+        response.status,
+        [],
+        errorUpgrade(errBody),
+      );
+    }
     return response.blob();
   },
 
@@ -1163,9 +1190,18 @@ export const api = {
       environment?: "dev" | "prod";
     },
     signal?: AbortSignal,
+    /** The Clerk session token. The route resolves a plan to decide which
+     *  files to return -- `/pricing` sells Free the single-file preview and
+     *  the multi-module project from Pro up -- so without this a paying
+     *  subscriber is read as anonymous and served the preview. */
+    token?: string,
   ) =>
     post<{
       files: Record<string, string>;
+      /** Generated but withheld, named rather than silently dropped: a file
+       *  tree that is quietly one file long reads as a broken generator. */
+      withheld?: string[];
+      preview_only?: boolean;
       option: string;
       provider: string;
       environment?: string;
@@ -1176,7 +1212,7 @@ export const api = {
       workload_summary?: string;
       all_options?: Array<{ label: string; monthly: number; region: string }>;
       items?: Array<{ label: string; monthly: number; sku: string }>;
-    }>("/describe/terraform/inspect", body, undefined, undefined, signal),
+    }>("/describe/terraform/inspect", body, undefined, token, signal),
 
   /** Real-time HCL validation of user-edited code. */
   describeValidateTf: (body: { code: string; filename?: string }) =>

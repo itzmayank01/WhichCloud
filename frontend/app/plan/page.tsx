@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { useAuth } from "@clerk/nextjs";
 import { api, type Plan } from "@/lib/api";
 import { PlanView } from "@/components/plan/PlanView";
 
@@ -13,6 +14,7 @@ const EXAMPLE =
   "Budget is about $900 a month.";
 
 export default function PlanPage() {
+  const { getToken } = useAuth();
   const [description, setDescription] = useState("");
   const [plan, setPlan] = useState<Plan | null>(null);
   const [plannedDescription, setPlannedDescription] = useState("");
@@ -34,7 +36,14 @@ export default function PlanPage() {
     setPlan(null);
     setGeneratedAt(null);
     try {
-      const next = await api.plan({ description: text }, controller.signal);
+      // The route spends an estimate from the caller's allowance, so it has
+      // to know who is asking: without the token a subscriber is billed
+      // against the shared anonymous bucket rather than their own.
+      const next = await api.plan(
+        { description: text },
+        controller.signal,
+        (await getToken()) ?? undefined,
+      );
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
       setPlan(next);
       setPlannedDescription(text);

@@ -165,7 +165,7 @@ def test_catalog_skus_become_names_azure_will_accept():
 
 
 @needs_db
-def test_plan_export_generates_for_the_provider_it_priced():
+def test_plan_export_generates_for_the_provider_it_priced(paid_caller):
     """The other half of the same bug.
 
     `/describe/export.tf` was fixed to read the provider from the request;

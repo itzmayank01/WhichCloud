@@ -286,6 +286,11 @@ function TerraformStudioContent() {
     cloudParam === "gcp" ? "asia-south1" : cloudParam === "azure" ? "centralindia" : "ap-south-1"
   );
   const [allOptions, setAllOptions] = useState<OptionItem[]>([]);
+  /* Files the plan generated but did not hand over. /pricing sells Free
+     the single-file starter preview and the multi-module project from Pro
+     up; naming them is what keeps a one-file tree from reading as a
+     broken generator. */
+  const [withheldFiles, setWithheldFiles] = useState<string[]>([]);
   const [items, setItems] = useState<ArchitectureItem[]>([]);
 
   // Actions & UI States
@@ -421,6 +426,7 @@ function TerraformStudioContent() {
     setFiles({});
     setEditedCode({});
     setItems([]);
+    setWithheldFiles([]);
     setValidationResult(null);
     setLoadingFiles(true);
 
@@ -433,12 +439,16 @@ function TerraformStudioContent() {
             provider: cloud,
             environment,
           },
-          controller.signal
+          controller.signal,
+          // Without this the route reads a paying subscriber as anonymous
+          // and serves them the Free preview.
+          (await getToken()) ?? undefined
         );
         if (controller.signal.aborted || reqId !== filesReqIdRef.current) return;
 
         const loadedFiles: Record<string, string> = { ...data.files };
         setFiles(loadedFiles);
+        setWithheldFiles(data.withheld ?? []);
         setEditedCode(loadedFiles);
         setMonthlyCost(data.monthly_cost);
         setRegion(data.region);
@@ -1305,6 +1315,62 @@ resource "whichcloud_cost_report" "ai_curated_report" {
                   {loadingFiles ? (
                     <div className="flex flex-1 items-center justify-center p-6 text-center text-[12.5px] text-ink-3 animate-pulse">
                       Generating Terraform files for this workload…
+                    </div>
+                  ) : withheldFiles.includes(activeFile) ? (
+                    /* This file WAS generated, and the plan did not hand it
+                       over. Said plainly, because the alternative -- what
+                       this did before the route was gated at all -- was
+                       handing the whole paid export to anybody, and the
+                       alternative after gating it would be an empty editor
+                       that reads as a broken generator. */
+                    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                      <svg
+                        viewBox="0 0 20 20"
+                        className="h-7 w-7 text-ink-3"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        aria-hidden
+                      >
+                        <rect x="4" y="9" width="12" height="8" rx="1.5" />
+                        <path d="M7 9V6.5a3 3 0 0 1 6 0V9" />
+                      </svg>
+                      <p className="font-sans text-[14.5px] font-semibold text-ink">
+                        {activeFile} is part of the production export
+                      </p>
+                      <p className="max-w-sm font-sans text-[13px] leading-relaxed text-ink-2">
+                        Your plan includes the single-file starter preview, which
+                        is main.tf — the architecture above, priced and readable.
+                        The multi-module project, variables and per-environment
+                        tfvars come with Pro.
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Link
+                          href="/pricing"
+                          className="rounded-lg bg-[#5C4EE5] px-3.5 py-2 font-sans text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
+                        >
+                          See what Pro includes
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => setActiveFile("main.tf")}
+                          className="rounded-lg border border-line px-3.5 py-2 font-sans text-[13px] font-medium text-ink-2 transition-colors hover:text-ink"
+                        >
+                          Back to main.tf
+                        </button>
+                      </div>
+                      {/* Three and a count, not fourteen paths. The full
+                          list includes the tree's alias entries
+                          (dev.tfvars beside environments/dev.tfvars), so
+                          printing all of it read as noise rather than as
+                          what Pro adds. */}
+                      <p className="max-w-sm font-sans text-[12px] leading-relaxed text-ink-3">
+                        Pro adds {withheldFiles.slice(0, 3).join(", ")}
+                        {withheldFiles.length > 3
+                          ? ` and ${withheldFiles.length - 3} more files`
+                          : ""}
+                        .
+                      </p>
                     </div>
                   ) : (
                     <>

@@ -291,31 +291,53 @@ class QuotaGuard:
         return False  # never swallow the exception
 
 
-def consume_quota(ctx: PlanContext, feature: str, limit_field: str, label: str) -> QuotaGuard:
-    """Check the quota, then take one unit. Raises 402 when exhausted."""
+def _quota_error(
+    ctx: PlanContext, limit: int, used: int, label: str, limit_field: str
+) -> Exception:
+    """The 402 for a spent allowance. One wording, two callers."""
+    if ctx.is_anonymous:
+        # Do NOT name the plan here. The limit being reported is the
+        # anonymous trial allowance, not this plan's, and the two differ --
+        # saying "the Starter / Free plan includes 5" sent people off to
+        # sign up for 3.
+        detail = (
+            f"You have used all {limit} {label} available without an "
+            f"account this month. Signing in gives you your own "
+            f"allowance, and the counter resets on the 1st."
+        )
+    else:
+        detail = (
+            f"The {ctx.plan.name} plan includes {limit} {label} per "
+            f"month and you have used {used}. The counter resets on "
+            f"the 1st."
+        )
+    return _upgrade_error(detail, needs=_next_plan_with_more(limit_field, limit))
+
+
+def check_quota(ctx: PlanContext, feature: str, limit_field: str, label: str) -> None:
+    """Refuse when the allowance is spent, WITHOUT spending another unit.
+
+    For a route that renders work a quota-consuming route already paid for.
+    `/terraform` fires `/describe` and `/describe/terraform/inspect` for the
+    same description from two separate effects, so charging both would cost
+    two of three monthly estimates for one page load -- but leaving inspect
+    ungated entirely, which is what it was, made the allowance meaningless:
+    the whole priced architecture was available from inspect, unlimited,
+    after /describe had started refusing.
+
+    So: inspect requires the allowance to EXIST, and /describe is what
+    spends it.
+    """
     limit = getattr(ctx.entitlements, limit_field)
     if limit != plans.UNLIMITED:
         used = billing_store.get_usage(ctx.user_id, feature)
         if not plans.within(limit, used):
-            if ctx.is_anonymous:
-                # Do NOT name the plan here. The limit being reported is
-                # the anonymous trial allowance, not this plan's, and the
-                # two differ -- saying "the Starter / Free plan includes
-                # 5" sent people off to sign up for 3.
-                detail = (
-                    f"You have used all {limit} {label} available without an "
-                    f"account this month. Signing in gives you your own "
-                    f"allowance, and the counter resets on the 1st."
-                )
-            else:
-                detail = (
-                    f"The {ctx.plan.name} plan includes {limit} {label} per "
-                    f"month and you have used {used}. The counter resets on "
-                    f"the 1st."
-                )
-            raise _upgrade_error(
-                detail, needs=_next_plan_with_more(limit_field, limit)
-            )
+            raise _quota_error(ctx, limit, used, label, limit_field)
+
+
+def consume_quota(ctx: PlanContext, feature: str, limit_field: str, label: str) -> QuotaGuard:
+    """Check the quota, then take one unit. Raises 402 when exhausted."""
+    check_quota(ctx, feature, limit_field, label)
     return QuotaGuard(ctx.user_id, feature)
 
 

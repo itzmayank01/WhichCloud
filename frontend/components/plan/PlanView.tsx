@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@clerk/nextjs";
 import { TierDiagram } from "@/components/plan/TierDiagram";
 import { TerraformLogo } from "@/components/Logo";
 import type { Plan, PlanTier } from "@/lib/api";
-import { api, money } from "@/lib/api";
+import { api, money, ApiError } from "@/lib/api";
 
 /* The reasoning layer, rendered.
  *
@@ -33,6 +34,7 @@ function DownloadTerraformButton({
   tier: string;
 }) {
   const router = useRouter();
+  const { getToken } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -48,7 +50,12 @@ function DownloadTerraformButton({
     setBusy(true);
     setError("");
     try {
-      const blob = await api.planExportTf({ description, tier });
+      // The route is Pro-gated, like /describe/export.tf: without the token
+      // it refuses every caller, signed in or not.
+      const blob = await api.planExportTf(
+        { description, tier },
+        (await getToken()) ?? undefined,
+      );
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -63,7 +70,24 @@ function DownloadTerraformButton({
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Export failed.");
+      /* Three different refusals, three different sentences. This reported
+         "export failed: 401" to everybody; carrying the route's `detail`
+         through instead then surfaced its developer message -- "Send the
+         Clerk session token as `Authorization: Bearer <token>`" -- to
+         someone who just wanted a zip. A plan limit is an offer, not an
+         error, and gets the plan's own wording; 401 is a sign-in prompt.
+         Matches app/terraform/page.tsx, which gates the same export. */
+      if (cause instanceof ApiError && cause.needsUpgrade && cause.upgrade) {
+        setError(cause.message);
+      } else if (cause instanceof ApiError && cause.status === 401) {
+        setError("Sign in to download the full Terraform project.");
+      } else {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "Could not build that Terraform project.",
+        );
+      }
     } finally {
       setBusy(false);
     }

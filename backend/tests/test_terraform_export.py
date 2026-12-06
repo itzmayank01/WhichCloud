@@ -228,7 +228,7 @@ def client():
     return TestClient(app)
 
 
-def test_plan_export_endpoint_returns_a_zip(client):
+def test_plan_export_endpoint_returns_a_zip(client, paid_caller):
     response = client.post(
         "/plan/export.tf",
         json={
@@ -247,12 +247,12 @@ def test_plan_export_endpoint_returns_a_zip(client):
         assert "README.md" in names
 
 
-def test_plan_export_rejects_empty_description(client):
+def test_plan_export_rejects_empty_description(client, paid_caller):
     response = client.post("/plan/export.tf", json={"description": "  "})
     assert response.status_code == 400
 
 
-def test_plan_export_rejects_unknown_tier(client):
+def test_plan_export_rejects_unknown_tier(client, paid_caller):
     response = client.post(
         "/plan/export.tf",
         json={"description": "a small internal tool", "tier": "tier_9"},
