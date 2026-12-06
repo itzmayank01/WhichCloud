@@ -2011,7 +2011,16 @@ def plan_from(
     # outer call -- _analyse=False on the recursions they spawn stops the
     # obvious infinite loop, and keeps them off the determinism hot path.
     if _analyse and plan.tiers:
-        _rank_cost_drivers(plan, constraints, load, description, archetype,
+        # `detected`, not `archetype`. The parameter is the CALLER's optional
+        # hint and build() does not use it -- it carries the classification on
+        # `meta` instead -- so this passed None into every re-pricing run.
+        # With no archetype and _analyse=False there is no classification step
+        # to recover it, so each run hit the "not a validated pattern" refusal,
+        # came back unpriced, and _reprice_total's `else 0.0` turned that into
+        # a number. The result was a table headed "What moves this estimate"
+        # in which every figure was $0.00, under two assumptions it was asking
+        # the reader to check.
+        _rank_cost_drivers(plan, constraints, load, description, detected,
                            provider, dsn)
         _run_guards(plan, constraints)
     _attach_extraction_meta(plan, meta)
@@ -2021,13 +2030,19 @@ def plan_from(
 def _reprice_total(
     constraints: Constraints, overrides: dict, description: str,
     archetype: str | None, provider: str, dsn: str | None, tier_name: str,
-) -> float:
+) -> float | None:
     """The named tier's total with some constraint fields overridden.
 
     A whole re-run of the deterministic layer, which is the point: a
     sensitivity figure computed by scaling a line item in isolation would
     miss that a bigger dataset also grows its backup, its transfer and
-    its cold tier. Only re-pricing the plan captures the knock-on."""
+    its cold tier. Only re-pricing the plan captures the knock-on.
+
+    None when the re-run did not price that tier, NOT 0.0. It returned 0.0,
+    and a plan that refused to price came back through this as a dollar
+    figure -- which is how "What moves this estimate" came to show $0.00 in
+    every cell. A sensitivity figure that could not be computed is missing,
+    not zero; zero is a claim that the input does not affect the bill."""
     perturbed = copy.deepcopy(constraints)
     for field_name, value in overrides.items():
         setattr(perturbed, field_name, value)
@@ -2036,7 +2051,7 @@ def _reprice_total(
         dsn=dsn, _analyse=False,
     )
     tier = next((t for t in plan.tiers if t.name == tier_name), None)
-    return tier.monthly_total if tier else 0.0
+    return tier.monthly_total if tier else None
 
 
 def _rank_cost_drivers(
@@ -2076,6 +2091,11 @@ def _rank_cost_drivers(
                              archetype, provider, dsn, ref_name)
         high = _reprice_total(constraints, override(assumed * 2.0), description,
                               archetype, provider, dsn, ref_name)
+        if low is None or high is None:
+            # Omitted rather than shown as zero. A row of $0.00 under "what
+            # moves this estimate" reads as "this input is free", which is a
+            # stronger claim than the engine can make here.
+            continue
         drivers.append({
             "field": name,
             "label": label,
