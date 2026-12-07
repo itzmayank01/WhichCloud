@@ -16,11 +16,13 @@ Two things it deliberately exposes that a typical API would hide:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import hashlib
 import json
 import os
+import sys
 import threading
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -29,6 +31,7 @@ from typing import Literal, Optional
 import time
 from collections import OrderedDict, defaultdict, deque
 
+import anyio.to_thread
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -56,6 +59,27 @@ async def _lifespan(_app: FastAPI):
     # _start_cache_warmer is defined further down, beside the routes it
     # warms -- fine to reference by name here, since this only runs once
     # the whole module (and that name) already exists, on actual startup.
+    # Bound the threadpool BEFORE serving anything. FastAPI runs every sync
+    # `def` route in anyio's default threadpool, which defaults to 40
+    # workers, and that default is wrong here twice over.
+    #
+    # It does not buy parallelism: the engine is CPU-bound Python, so the
+    # GIL serialises it. Measured on a fast dev CPU with unique payloads
+    # that defeat the response cache, latency is simply linear in
+    # concurrency -- 1 caller 0.27s, 4 callers 1.09s, 10 callers 3.57s, 25
+    # callers 9.51s. Nobody goes faster for the extra threads; everybody
+    # goes slower together, and on Render's 0.1 CPU that turns a queue
+    # nobody would mind into a wall of timeouts where no request completes.
+    #
+    # It also costs connections. pricing/store.connect() keeps one Postgres
+    # connection per thread and deliberately never closes it, so the
+    # threadpool size IS the connection ceiling: 25 concurrent callers
+    # pinned 17 connections that were still open, idle, 45 seconds later.
+    # Against Neon that spends the connection allowance and holds the
+    # compute awake instead of letting it scale to zero.
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    limiter.total_tokens = _MAX_THREADS
+
     _start_cache_warmer()
     yield
 
@@ -129,6 +153,20 @@ _DEFAULT_LIMIT = 600
 _DEFAULT_WINDOW_SECONDS = 60.0
 
 
+#: How many proxies sit in front of this process and append to
+#: X-Forwarded-For. Render's router is one hop; put a CDN in front and it
+#: becomes two. This is the whole reason the limiter can be trusted: see
+#: `_client_key`.
+_TRUSTED_PROXY_HOPS = max(1, int(os.getenv("WHICHCLOUD_TRUSTED_PROXY_HOPS", "1")))
+
+#: Hard ceiling on how many client buckets are tracked at once. The limiter
+#: used to keep one deque per client key forever -- 20k distinct addresses
+#: measured at 16 MB retained, every deque of it empty and none of it ever
+#: freed. On a 512 MB instance that is a slow leak, and before the
+#: `_client_key` fix below it was a remotely triggerable one.
+_RATE_BUCKET_MAX = 8192
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Fixed-window limiter, per client IP, in process memory.
 
@@ -139,16 +177,44 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     fast as the network allowed. Swap for a shared store before running more
     than one worker process, since each process would otherwise track its
     own window.
+
+    Bounded in two ways that a limiter keyed on untrusted input is not:
+    the key cannot be chosen by the caller, and the number of keys cannot
+    grow without limit.
     """
 
     def __init__(self, app):
         super().__init__(app)
-        self._hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        #: LRU by last touch, so the bound below evicts whoever has been
+        #: quiet longest rather than whoever happens to hash first.
+        self._hits: "OrderedDict[tuple[str, str], deque[float]]" = OrderedDict()
 
     def _client_key(self, request: Request) -> str:
+        """The caller's address, taken from the END of X-Forwarded-For.
+
+        Reading the FIRST entry -- which is what this did -- reads a value
+        the caller wrote. A proxy appends the address it accepted the
+        connection from, so everything to the left of the hops we actually
+        run is caller-supplied text. Keying on it meant a client could mint
+        a fresh bucket per request simply by varying the header, and the
+        10/min cap on `/api/connections/setup` and `/resources/action`
+        -- endpoints that spend a credential and delete infrastructure --
+        was bypassed completely: 300 of 300 requests were let through in a
+        test that should have allowed 10.
+
+        Counting from the right instead means the value is written by our
+        own proxy, not by the caller. Anything the caller prepends is
+        ignored.
+        """
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
-            return forwarded.split(",")[0].strip()
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            if parts:
+                # parts[-hops] is the address the outermost proxy we trust
+                # saw. With fewer entries than trusted hops the chain is
+                # shorter than configured, so the leftmost is the best
+                # available and is still proxy-written.
+                return parts[-_TRUSTED_PROXY_HOPS] if len(parts) >= _TRUSTED_PROXY_HOPS else parts[0]
         return request.client.host if request.client else "unknown"
 
     async def dispatch(self, request: Request, call_next):
@@ -159,12 +225,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         key = (self._client_key(request), "strict" if strict else "default")
         now = time.monotonic()
-        hits = self._hits[key]
+        hits = self._hits.get(key)
+        if hits is None:
+            hits = self._hits[key] = deque()
         while hits and now - hits[0] > window:
             hits.popleft()
 
         if len(hits) >= limit:
             retry_after = max(1, int(window - (now - hits[0])))
+            self._hits.move_to_end(key)
             return JSONResponse(
                 status_code=429,
                 content={
@@ -175,8 +244,133 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             )
 
         hits.append(now)
+        self._hits.move_to_end(key)
+        self._evict()
         return await call_next(request)
 
+    def _evict(self) -> None:
+        """Keep `_hits` bounded, discarding expired buckets by preference.
+
+        An expired bucket carries no information -- its window has passed,
+        so dropping it changes no decision. Those go first. Only if every
+        bucket is still live does this evict a live one, which can hand
+        that client a fresh window; with the key no longer caller-chosen,
+        reaching 8192 simultaneously-active addresses takes real traffic,
+        and a bounded limiter that occasionally forgives is better than an
+        unbounded one that exhausts the instance.
+        """
+        if len(self._hits) <= _RATE_BUCKET_MAX:
+            return
+        for key in [k for k, dq in self._hits.items() if not dq]:
+            del self._hits[key]
+        while len(self._hits) > _RATE_BUCKET_MAX:
+            self._hits.popitem(last=False)
+
+
+#: Routes that run the engine. These are the ones worth queueing; a cheap
+#: read is not worth the bookkeeping. `/health` is deliberately absent --
+#: Render polls it as the service's health check, and answering that with a
+#: 503 under load would have the platform kill a service that is merely
+#: busy.
+_EXPENSIVE_POST_PREFIXES = (
+    "/recommend",
+    "/compare",
+    "/describe",
+    "/plan",
+    "/advise",
+    "/audit",
+    "/architecture/export",
+)
+
+#: Threads for sync routes. See the note in `_lifespan`.
+_MAX_THREADS = max(2, int(os.getenv("WHICHCLOUD_MAX_THREADS", "8")))
+#: Engine calls allowed to run at once.
+_MAX_INFLIGHT = max(1, int(os.getenv("WHICHCLOUD_MAX_INFLIGHT", "4")))
+#: Callers allowed to wait for a slot before the rest are turned away.
+_MAX_QUEUED = max(0, int(os.getenv("WHICHCLOUD_MAX_QUEUED", "8")))
+
+
+class ConcurrencyLimitMiddleware(BaseHTTPMiddleware):
+    """Bound engine calls in flight, and shed the overflow immediately.
+
+    Without this, every caller that arrives is admitted and the work is
+    shared out, so thirty simultaneous callers do not produce three fast
+    answers and twenty-seven waits -- they produce thirty requests each
+    thirty times slower, which on a 0.1-CPU instance means thirty
+    timeouts and nothing served. A bound plus a short queue inverts that:
+    the first `_MAX_INFLIGHT` run at full speed, the next `_MAX_QUEUED`
+    wait their turn, and anyone beyond that is told to come back rather
+    than being quietly enrolled in a queue longer than their patience.
+
+    This sits INSIDE the rate limiter (added before it, so Starlette makes
+    it the inner of the two): a caller over their request budget should be
+    refused outright, not given a place in the queue first.
+
+    The counter lives on the event loop, not in the threadpool, so a
+    waiting caller does not occupy one of the `_MAX_THREADS` workers that
+    the running callers need in order to finish and release their slot.
+    """
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._slots: asyncio.Semaphore | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._waiting = 0
+
+    def _acquire_target(self) -> asyncio.Semaphore:
+        """The semaphore for the loop now running, created on first use.
+
+        `asyncio.Semaphore` binds itself to whichever loop first awaits it
+        and raises "bound to a different event loop" for any other. Built
+        in `__init__`, it binds to whatever loop happens to exist when the
+        app object is constructed, which is not necessarily the loop that
+        ends up serving requests -- under `uvicorn --reload`, or anything
+        else that replaces the loop in-process, every engine route would
+        then fail with a 500 that looks nothing like its cause. Binding
+        lazily, and rebinding if the loop is replaced, removes that whole
+        class of failure. A loop is only ever swapped between loops, never
+        with requests in flight, so no in-flight slot is lost.
+        """
+        loop = asyncio.get_running_loop()
+        if self._slots is None or self._loop is not loop:
+            self._slots = asyncio.Semaphore(_MAX_INFLIGHT)
+            self._loop = loop
+            self._waiting = 0
+        return self._slots
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method != "POST" or not request.url.path.startswith(
+            _EXPENSIVE_POST_PREFIXES
+        ):
+            return await call_next(request)
+
+        slots = self._acquire_target()
+
+        if slots.locked() and self._waiting >= _MAX_QUEUED:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "ok": False,
+                    "message": (
+                        "The engine is at capacity right now. This is a queue, "
+                        "not a failure -- retry in a few seconds."
+                    ),
+                },
+                headers={"Retry-After": "5"},
+            )
+
+        self._waiting += 1
+        try:
+            await slots.acquire()
+        finally:
+            self._waiting -= 1
+        try:
+            return await call_next(request)
+        finally:
+            slots.release()
+
+
+app.add_middleware(ConcurrencyLimitMiddleware)
 
 app.add_middleware(RateLimitMiddleware)
 
@@ -381,16 +575,93 @@ def _cached_intake(description: str, reader: str | None):
 #:
 #: The TTL is not a freshness mechanism the way the intake cache's isn't
 #: either -- prices are re-ingested roughly daily -- it bounds how long a
-#: missed re-ingest could serve a stale figure, and 300s matches what the
-#: frontend already assumes for its cached demo queries.
-_ENGINE_CACHE_MAX = 256
-_ENGINE_CACHE_TTL_S = 300
-_engine_cache: "OrderedDict[str, tuple[float, object]]" = OrderedDict()
+#: missed re-ingest could serve a stale figure.
+#:
+#: It was 300s, which was far too short to help the people it is for. A
+#: visitor who reads an estimate, changes one number and asks again is
+#: typically past five minutes, so they paid the full cold cost twice; and
+#: the free instance sleeps after 15 minutes idle, so at launch traffic
+#: almost every arrival was a miss. Six hours is the same budget the price
+#: cache already runs on (21600s) and stays well inside the daily
+#: re-ingest, while turning "ask again" from ~78s into ~0.6s.
+_ENGINE_CACHE_TTL_S = int(os.getenv("WHICHCLOUD_ENGINE_CACHE_TTL", "21600"))
+
+#: Why a BYTE budget and not just a count.
+#:
+#: This was `_ENGINE_CACHE_MAX = 256` entries, which reads as conservative
+#: and is not: one /compare response measures 207 KiB serialised and
+#: 629 KiB as live objects, so 256 of them is ~157 MiB -- a third of the
+#: free instance's 512 MiB, before Python itself, psycopg, the catalog
+#: working set and every in-flight request. The only reason that never
+#: showed up is that a 300s TTL expired entries long before the cache
+#: could fill. Lengthening the TTL above removes exactly that accident,
+#: so the bound has to be real before the TTL is useful.
+#:
+#: Counting bytes rather than entries also handles the spread: a /describe
+#: answer and a full three-cloud /compare differ by an order of magnitude,
+#: and an entry limit prices them the same.
+_ENGINE_CACHE_MAX_BYTES = int(
+    os.getenv("WHICHCLOUD_ENGINE_CACHE_MAX_BYTES", str(48 * 1024 * 1024))
+)
+#: Secondary guard, so a pathological run of tiny entries cannot grow the
+#: bookkeeping without limit even while staying under the byte budget.
+_ENGINE_CACHE_MAX = int(os.getenv("WHICHCLOUD_ENGINE_CACHE_MAX", "512"))
+
+#: key -> (cached_at, value, measured_bytes)
+_engine_cache: "OrderedDict[str, tuple[float, object, int]]" = OrderedDict()
 _engine_cache_lock = threading.Lock()
+_engine_cache_bytes = 0
 _engine_inflight: dict[str, threading.Event] = {}
 
 
+def _entry_bytes(value: object) -> int:
+    """Roughly how much heap `value` holds, by walking it once.
+
+    Called once per cache insert, immediately after a computation that took
+    seconds, so a millisecond-scale walk is free in context. Identity-keyed
+    so shared sub-objects are counted once, and defensive: an object that
+    cannot be walked is charged a non-zero nominal cost rather than being
+    treated as free, since a zero would exempt it from the budget forever.
+    """
+    try:
+        seen: set[int] = set()
+        pending = [value]
+        total = 0
+        while pending:
+            obj = pending.pop()
+            if id(obj) in seen:
+                continue
+            seen.add(id(obj))
+            total += sys.getsizeof(obj, 64)
+            if isinstance(obj, dict):
+                pending.extend(obj.keys())
+                pending.extend(obj.values())
+            elif isinstance(obj, (list, tuple, set, frozenset)):
+                pending.extend(obj)
+            elif hasattr(obj, "__dict__"):
+                pending.append(vars(obj))
+        return max(total, 1)
+    except Exception:  # noqa: BLE001 -- a size estimate must never fail a request
+        return 256 * 1024
+
+
+def _reset_engine_cache() -> None:
+    """Empty the cache and its byte counter together.
+
+    Clearing `_engine_cache` alone leaves `_engine_cache_bytes` claiming
+    memory that is no longer held, which makes the budget evict entries it
+    should keep. Tests reach for `.clear()` naturally, so the supported
+    reset exists and the write path below also re-syncs whenever it finds
+    the cache empty -- a drifted counter should heal, not accumulate.
+    """
+    global _engine_cache_bytes
+    with _engine_cache_lock:
+        _engine_cache.clear()
+        _engine_cache_bytes = 0
+
+
 def _cached_engine_call(cache_key: str, compute):
+    global _engine_cache_bytes
     """Single-flight, TTL'd memoisation for an expensive pure computation.
     Same shape as `_cached_intake`; kept separate because this one expires
     and that one does not -- an LLM read of the same text is timelessly
@@ -400,11 +671,12 @@ def _cached_engine_call(cache_key: str, compute):
         with _engine_cache_lock:
             hit = _engine_cache.get(cache_key)
             if hit is not None:
-                cached_at, value = hit
+                cached_at, value, nbytes = hit
                 if time.monotonic() - cached_at < _ENGINE_CACHE_TTL_S:
                     _engine_cache.move_to_end(cache_key)
                     return value
                 del _engine_cache[cache_key]
+                _engine_cache_bytes -= nbytes
             event = _engine_inflight.get(cache_key)
             if event is None:
                 event = _engine_inflight[cache_key] = threading.Event()
@@ -424,11 +696,27 @@ def _cached_engine_call(cache_key: str, compute):
             event.set()
             raise
 
+        nbytes = _entry_bytes(value)
         with _engine_cache_lock:
-            _engine_cache[cache_key] = (time.monotonic(), value)
-            _engine_cache.move_to_end(cache_key)
-            while len(_engine_cache) > _ENGINE_CACHE_MAX:
-                _engine_cache.popitem(last=False)
+            if not _engine_cache:
+                # Nothing is held, so nothing can be owed. Heals a counter
+                # desynced by a direct `.clear()`.
+                _engine_cache_bytes = 0
+            previous = _engine_cache.pop(cache_key, None)
+            if previous is not None:
+                _engine_cache_bytes -= previous[2]
+            _engine_cache[cache_key] = (time.monotonic(), value, nbytes)
+            _engine_cache_bytes += nbytes
+            # Evict least-recently-used until both budgets hold. The entry
+            # just written is the most recent, so it is evicted only if it
+            # alone exceeds the whole budget -- in which case keeping it
+            # would mean caching nothing else at all.
+            while _engine_cache and (
+                _engine_cache_bytes > _ENGINE_CACHE_MAX_BYTES
+                or len(_engine_cache) > _ENGINE_CACHE_MAX
+            ):
+                _, evicted = _engine_cache.popitem(last=False)
+                _engine_cache_bytes -= evicted[2]
             _engine_inflight.pop(cache_key, None)
         event.set()
         return value
@@ -1420,9 +1708,11 @@ _LANDING_PAGE_RECOMMEND_QUERIES: list[dict] = [
     {"goal": "an online shop", "workload_type": "web", "traffic_pattern": "spiky", "traffic_scale": "medium", "storage_gb": 200, "egress_gb": 500},
 ]
 
-#: Comfortably under _ENGINE_CACHE_TTL_S (300s) so a refresh always lands
-#: well before the previous one could expire -- a real visitor should never
-#: be the one to observe a gap between them.
+#: Comfortably under _ENGINE_CACHE_TTL_S so a refresh always lands well
+#: before the previous one could expire -- a real visitor should never be
+#: the one to observe a gap between them. This stays short even though the
+#: TTL is now hours: it is what keeps the landing page warm across the free
+#: instance's idle-sleep, so it is paced for that, not for the TTL.
 _CACHE_WARM_INTERVAL_S = 180
 
 

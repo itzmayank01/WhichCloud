@@ -181,7 +181,7 @@ def test_an_expired_entry_is_recomputed():
     assert api._cached_engine_call(k, lambda: {"v": 1}) == {"v": 1}
 
     with api._engine_cache_lock:
-        cached_at, value = api._engine_cache[k]
-        api._engine_cache[k] = (cached_at - api._ENGINE_CACHE_TTL_S - 1, value)
+        cached_at, value, nbytes = api._engine_cache[k]
+        api._engine_cache[k] = (cached_at - api._ENGINE_CACHE_TTL_S - 1, value, nbytes)
 
     assert api._cached_engine_call(k, lambda: {"v": 2}) == {"v": 2}
