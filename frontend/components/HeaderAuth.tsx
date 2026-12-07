@@ -52,9 +52,13 @@ function ClerkHeaderAuth() {
   if (isSignedIn) {
     return (
       <div className="flex items-center gap-2 md:gap-2.5">
+        {/* The pill is the one elastic item in a bar that is otherwise
+            shrink-0, so it carries the breakpoint: measured signed in, the
+            bar needs 1122px without it and 1250px with it, so it returns at
+            xl with 30px to spare rather than forcing the nav to wrap. */}
         <Link
           href="/pricing"
-          className="hidden min-[1340px]:inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-[12px] font-semibold text-accent transition-colors hover:bg-accent/20"
+          className="hidden xl:inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-[12px] font-semibold text-accent transition-colors hover:bg-accent/20"
         >
           <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
           Upgrade to Pro
