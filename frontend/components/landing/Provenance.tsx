@@ -93,7 +93,7 @@ export async function Provenance() {
         <div className="font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
           Provenance
         </div>
-        <h2 className="mt-3 text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-tight tracking-[-0.025em]">
+        <h2 className="mt-3 text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-tight tracking-[-0.025em]">
           Checked against the source
         </h2>
         <p className="mt-4 text-[16px] leading-relaxed text-ink-2">

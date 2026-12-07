@@ -352,7 +352,7 @@ export function ProductShot() {
 export function ProviderBar() {
   return (
     <div className="mx-auto max-w-4xl text-center">
-      <h2 className="text-balance text-[clamp(1.7rem,3.6vw,2.5rem)] font-semibold leading-[1.14] tracking-[-0.025em]">
+      <h2 className="text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-[1.14] tracking-[-0.025em]">
         How we saved <span className="tnum text-save">$999</span> a year with
         WhichCloud
       </h2>
@@ -410,7 +410,7 @@ export function FeatureBlock({
             {eyebrowIcon && <InlineIcon icon={eyebrowIcon} size={17} />}
             {eyebrow}
           </div>
-          <h3 className="mt-3 text-balance text-[clamp(1.5rem,2.6vw,2rem)] font-semibold leading-tight tracking-[-0.02em]">
+          <h3 className="mt-3 text-balance text-[clamp(1.375rem,2.4vw,1.75rem)] font-semibold leading-tight tracking-[-0.02em]">
             {title}
           </h3>
           <p className="mt-4 max-w-md text-[17px] leading-relaxed text-ink-2">{body}</p>
@@ -473,7 +473,7 @@ export async function Stats() {
 
   return (
     <Reveal className="mx-auto max-w-5xl">
-      <h2 className="text-center text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-tight tracking-[-0.025em] text-white">
+      <h2 className="text-center text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-tight tracking-[-0.025em] text-white">
         Catalog-backed pricing, never LLM guesses.
       </h2>
       <div className="mt-12 grid gap-10 sm:grid-cols-2 lg:grid-cols-4">
@@ -483,7 +483,7 @@ export async function Stats() {
             className="reveal-line"
             style={{ "--i": i } as React.CSSProperties}
           >
-            <div className="tnum font-mono text-[clamp(2rem,4vw,2.75rem)] font-light leading-none tracking-tight text-white">
+            <div className="tnum font-mono text-[clamp(1.75rem,3.2vw,2.25rem)] font-light leading-none tracking-tight text-white">
               {s.count ? (
                 <CountUp
                   value={s.count}

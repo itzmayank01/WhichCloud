@@ -182,7 +182,7 @@ export default function ProjectsPage() {
             <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
             WhichCloud Workspace & Projects Hub
           </div>
-          <h1 className="mt-2 text-[clamp(1.75rem,3.2vw,2.5rem)] font-bold tracking-tight">
+          <h1 className="mt-2 text-[clamp(1.5rem,2.9vw,2rem)] font-bold tracking-tight">
             Cloud Projects & Infrastructure Hub
           </h1>
           <p className="mt-2 text-[15.5px] text-ink-2 max-w-2xl">

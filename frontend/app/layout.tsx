@@ -163,73 +163,85 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               (wordmark + menu + theme + Workspace + avatar) overflowed to
               454px, which scrolled the whole PAGE sideways -- every section
               under it inherited the horizontal scroll, not just the bar. */}
-          <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b border-line bg-canvas/85 px-4 backdrop-blur md:gap-8 md:px-6">
+          <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b border-line bg-canvas/85 px-4 backdrop-blur md:gap-4">
             <Link href="/" aria-label="WhichCloud home">
               <Wordmark />
             </Link>
 
-            {/* Price index is a real page again. The other two still address
-                sections of the landing page, and become routes when those
-                pages exist. */}
+            {/* Nine links at 15px measured 911px of bar, so on anything under
+                a very wide window flex squeezed the nav and every label broke
+                onto two lines inside a 64px-tall header -- the bar looked
+                twice the size it should and read as broken.
+
+                Three things fix it and all three are needed. The type comes
+                down to 13px and the gaps tighten, since a navigation bar is
+                chrome and was set larger than the body text it sits above.
+                Every link is `whitespace-nowrap`, and the nav `shrink-0`, so
+                a narrow window can never produce that two-line bar again --
+                it hides instead. And the full set appears only at 1200px,
+                measured as the width where the eight labels plus the
+                signed-in controls actually fit: below it the same nine links
+                are one button away in MobileNav, which is the honest answer
+                to a bar that does not fit rather than cramming it in.
+
+                Projects is gone from here because it was already in the bar:
+                HeaderAuth renders it for a signed-in reader a few pixels to
+                the right. It remains in MobileNav. Pricing stays, and
+                HeaderAuth's signed-out copy of it now hides above 1200px
+                rather than printing the same word twice. */}
             <nav
               aria-label="Main"
-              className="hidden gap-5 lg:gap-6 text-[15px] text-ink-2 md:flex items-center"
+              className="hidden shrink-0 items-center gap-3.5 text-[13px] text-ink-2 min-[1200px]:flex"
             >
               <Link
-                href="/projects"
-                className="rounded-sm font-medium text-ink transition-colors hover:text-accent"
-              >
-                Projects
-              </Link>
-              <Link
                 href="/pricing"
-                className="rounded-sm font-semibold text-accent transition-colors hover:opacity-85"
+                className="whitespace-nowrap rounded-sm font-semibold text-accent transition-colors hover:opacity-85"
               >
                 Pricing
               </Link>
               <Link
                 href="/prices"
-                className="rounded-sm transition-colors hover:text-ink"
+                className="whitespace-nowrap rounded-sm transition-colors hover:text-ink"
               >
                 Price index
               </Link>
               <Link
                 href="/estimate"
-                className="rounded-sm transition-colors hover:text-ink"
+                className="whitespace-nowrap rounded-sm transition-colors hover:text-ink"
               >
                 Price your app
               </Link>
               <Link
                 href="/audit"
-                className="rounded-sm transition-colors hover:text-ink"
+                className="whitespace-nowrap rounded-sm transition-colors hover:text-ink"
               >
                 Audit bill
               </Link>
               <Link
                 href="/connect"
-                className="rounded-sm transition-colors hover:text-ink"
+                className="whitespace-nowrap rounded-sm transition-colors hover:text-ink"
               >
                 Connect
               </Link>
               <Link
                 href="/finops"
-                className="flex items-center gap-1.5 rounded-sm font-medium text-accent transition-colors hover:opacity-80"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-sm font-medium text-accent transition-colors hover:opacity-80"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
                 FinOps Live
               </Link>
               <Link
                 href="/terraform"
-                className="flex items-center gap-1.5 rounded-sm font-medium text-ink-2 transition-colors hover:text-ink"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-sm font-medium text-ink-2 transition-colors hover:text-ink"
               >
-                <TerraformLogo className="h-4 w-4" />
+                <TerraformLogo className="h-3.5 w-3.5" />
                 Terraform IaC
               </Link>
               <Link
                 href="/environments"
-                className="flex items-center gap-1.5 rounded-sm font-medium text-ink-2 transition-colors hover:text-ink"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded-sm font-medium text-ink-2 transition-colors hover:text-ink"
               >
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 Multi-Env IaC
               </Link>
             </nav>

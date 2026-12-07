@@ -82,7 +82,7 @@ export default async function PricesPage() {
           </div>
         )}
       </div>
-      <h1 className="mt-3 text-balance text-[clamp(2rem,4.5vw,3rem)] font-semibold leading-[1.06] tracking-[-0.03em]">
+      <h1 className="mt-3 text-balance text-[clamp(1.75rem,3.4vw,2.375rem)] font-semibold leading-[1.06] tracking-[-0.03em]">
         Every machine, and what it costs
       </h1>
       <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-ink-2">

@@ -5,9 +5,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { TerraformLogo } from "@/components/Logo";
 
-/** Same links as the desktop <nav> in layout.tsx, which is `hidden md:flex`
+/** Same links as the desktop <nav> in layout.tsx, which is `hidden min-[1200px]:flex`
  *  -- below that breakpoint the primary navigation had no way to reach a
- *  reader at all, not even a button to open one. This is that button. */
+ *  reader at all, not even a button to open one. This is that button.
+ *
+ *  It carries two links the desktop bar no longer repeats, Projects and
+ *  Pricing, because the desktop bar has HeaderAuth beside it and this panel
+ *  does not. */
 const LINKS = [
   { href: "/projects", label: "Projects Hub" },
   { href: "/pricing", label: "Pricing & Plans", pricingBadge: true },
@@ -31,7 +35,7 @@ export function MobileNav() {
   }, [pathname]);
 
   return (
-    <div className="md:hidden">
+    <div className="min-[1200px]:hidden">
       <button
         onClick={() => setOpen((v) => !v)}
         aria-label={open ? "Close menu" : "Open menu"}
@@ -52,7 +56,7 @@ export function MobileNav() {
       {open && (
         <nav
           aria-label="Main"
-          className="fixed inset-x-0 top-16 z-30 flex flex-col gap-1 border-b border-line bg-canvas px-4 py-3 text-[15.5px] shadow-lg"
+          className="fixed inset-x-0 top-14 z-30 flex flex-col gap-1 border-b border-line bg-canvas px-4 py-3 text-[14.5px] shadow-lg"
         >
           {LINKS.map((l) => (
             <Link

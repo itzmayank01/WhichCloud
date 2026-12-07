@@ -53,7 +53,7 @@ export function LiveBadge({ updatedAt }: { updatedAt: string | null }) {
   }, [stamp, valid]);
 
   return (
-    <p className="mt-7 font-mono text-[14px] font-medium text-ink-3">
+    <p className="mt-6 font-mono text-[13px] font-medium text-ink-3">
       Prices from AWS, Azure and Google
       {/* Only claims a time when there is one to claim. */}
       {label && (

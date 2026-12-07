@@ -169,27 +169,27 @@ export default function Home() {
   return (
     <>
       {/* hero */}
-      <section className="px-6 pt-16 pb-20 text-center sm:pt-24">
-        <h1 className="mx-auto max-w-4xl text-balance text-[clamp(2.5rem,6.5vw,4.5rem)] font-semibold leading-[1.02] tracking-[-0.035em]">
+      <section className="px-6 pt-12 pb-14 text-center sm:pt-16">
+        <h1 className="mx-auto max-w-3xl text-balance text-[clamp(2.125rem,4.6vw,3.25rem)] font-semibold leading-[1.05] tracking-[-0.03em]">
           Know what it costs{" "}
           <span className="text-accent">before</span> you build it
         </h1>
 
-        <p className="mx-auto mt-7 max-w-2xl text-balance text-lg leading-relaxed text-ink-2 sm:text-xl">
+        <p className="mx-auto mt-5 max-w-xl text-balance text-[16px] leading-relaxed text-ink-2 sm:text-[17px]">
           Describe your app in a sentence. Get three priced architectures across
           AWS, Azure and Google, with the optimizations that lower the bill.
         </p>
 
-        <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
           <Link
             href="/estimate"
-            className="rounded-lg bg-accent px-6 py-3 text-[17px] font-medium text-canvas transition-all hover:opacity-90 active:scale-[.98]"
+            className="rounded-lg bg-accent px-5 py-2.5 text-[15px] font-medium text-canvas transition-all hover:opacity-90 active:scale-[.98]"
           >
             Price my app
           </Link>
           <Link
             href="/prices"
-            className="rounded-lg border border-line-strong bg-surface px-6 py-3 text-[17px] font-medium text-ink transition-colors hover:bg-sunk active:bg-line"
+            className="rounded-lg border border-line-strong bg-surface px-5 py-2.5 text-[15px] font-medium text-ink transition-colors hover:bg-sunk active:bg-line"
           >
             Browse prices
           </Link>
@@ -199,7 +199,7 @@ export default function Home() {
             with the same line minus the timestamp as the fallback. */}
         <Suspense
           fallback={
-            <p className="mt-7 font-mono text-[14px] text-ink-3 font-medium">
+            <p className="mt-6 font-mono text-[13px] text-ink-3 font-medium">
               Prices fetched from AWS, Azure and Google · computed, not guessed
             </p>
           }
@@ -224,7 +224,7 @@ export default function Home() {
               <ChartBadge />
               Priced, across three clouds
             </div>
-            <h2 className="mt-3 text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-tight tracking-[-0.025em]">
+            <h2 className="mt-3 text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-tight tracking-[-0.025em]">
               The same workload, costed on each provider
             </h2>
             <p className="mt-4 text-[16px] leading-relaxed text-ink-2">
@@ -247,7 +247,7 @@ export default function Home() {
       {/* the gap */}
       <section className="px-6 py-24">
         <div className="mx-auto max-w-3xl text-center">
-          <h2 className="text-balance text-[clamp(2rem,4.5vw,3rem)] font-semibold leading-[1.08] tracking-[-0.03em]">
+          <h2 className="text-balance text-[clamp(1.75rem,3.4vw,2.375rem)] font-semibold leading-[1.08] tracking-[-0.03em]">
             One machine. Three prices.{" "}
             {/* The second half was set in the tertiary ink, which is scaled
                 for small print. At heading size it read as faded rather than
@@ -270,7 +270,7 @@ export default function Home() {
             <div className="font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
               Architecture
             </div>
-            <h2 className="mt-3 text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-tight tracking-[-0.025em]">
+            <h2 className="mt-3 text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-tight tracking-[-0.025em]">
               The same system, drawn on all three clouds
             </h2>
             <p className="mt-4 text-[16px] leading-relaxed text-ink-2">
@@ -293,7 +293,7 @@ export default function Home() {
               <AskBadge />
               Plain English
             </div>
-            <h2 className="mt-3 text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-tight tracking-[-0.025em]">
+            <h2 className="mt-3 text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-tight tracking-[-0.025em]">
               Describe it in a sentence, get it priced
             </h2>
             <p className="mt-4 max-w-md text-[17px] leading-relaxed text-ink-2">
@@ -334,7 +334,7 @@ export default function Home() {
             <div className="font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
               How it works
             </div>
-            <h2 className="mt-3 text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-tight tracking-[-0.025em]">
+            <h2 className="mt-3 text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold leading-tight tracking-[-0.025em]">
               You write one sentence. It does the rest.
             </h2>
             <p className="mt-4 text-[16px] leading-relaxed text-ink-2">
@@ -415,7 +415,7 @@ export default function Home() {
           <div className="font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
             Plans & ROI
           </div>
-          <h2 className="mt-3 text-balance text-[clamp(1.75rem,3.5vw,2.5rem)] font-semibold tracking-tight">
+          <h2 className="mt-3 text-balance text-[clamp(1.5rem,2.9vw,2rem)] font-semibold tracking-tight">
             Predictable pricing for engineers & growing teams
           </h2>
           <p className="mt-3 text-[16px] text-ink-2 max-w-2xl mx-auto">
@@ -473,7 +473,7 @@ export default function Home() {
 
       {/* final CTA */}
       <section className="border-t border-line px-6 py-24 text-center">
-        <h2 className="mx-auto max-w-3xl text-balance text-[clamp(2rem,5vw,3.25rem)] font-semibold leading-[1.05] tracking-[-0.03em]">
+        <h2 className="mx-auto max-w-3xl text-balance text-[clamp(1.75rem,3.6vw,2.5rem)] font-semibold leading-[1.05] tracking-[-0.03em]">
           Price it before you build it
         </h2>
         <div className="mt-9 flex flex-wrap items-center justify-center gap-3">

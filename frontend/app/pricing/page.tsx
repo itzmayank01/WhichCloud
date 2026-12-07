@@ -356,7 +356,7 @@ export default function PricingPage() {
             Clear ROI · Pre-Flight Sizing · Live FinOps Waste Elimination
           </div>
 
-          <h1 className="mt-6 text-balance text-[clamp(2.25rem,5vw,3.75rem)] font-semibold leading-[1.08] tracking-[-0.035em]">
+          <h1 className="mt-6 text-balance text-[clamp(2rem,4.2vw,2.875rem)] font-semibold leading-[1.08] tracking-[-0.035em]">
             Invest in clarity. <br className="hidden sm:inline" />
             <span className="text-accent">Save thousands</span> on cloud bills every month.
           </h1>
@@ -613,7 +613,7 @@ export default function PricingPage() {
               <Icon icon="heroicons:calculator-solid" className="h-4 w-4" />
               Interactive Return On Investment (ROI)
             </div>
-            <h2 className="mt-3 text-[clamp(1.75rem,3.5vw,2.5rem)] font-bold tracking-tight">
+            <h2 className="mt-3 text-[clamp(1.5rem,2.9vw,2rem)] font-bold tracking-tight">
               See how much WhichCloud saves you
             </h2>
             <p className="mx-auto mt-3 max-w-2xl text-[16px] text-ink-2">
@@ -705,7 +705,7 @@ export default function PricingPage() {
       <section className="px-6 py-24">
         <div className="mx-auto max-w-6xl">
           <div className="text-center">
-            <h2 className="text-[clamp(1.75rem,3.5vw,2.5rem)] font-bold tracking-tight">
+            <h2 className="text-[clamp(1.5rem,2.9vw,2rem)] font-bold tracking-tight">
               Detailed Plan Comparison
             </h2>
             <p className="mx-auto mt-3 max-w-2xl text-[16px] text-ink-2">
@@ -845,7 +845,7 @@ export default function PricingPage() {
       <section className="px-6 py-24">
         <div className="mx-auto max-w-3xl">
           <div className="text-center">
-            <h2 className="text-[clamp(1.75rem,3.5vw,2.5rem)] font-bold tracking-tight">
+            <h2 className="text-[clamp(1.5rem,2.9vw,2rem)] font-bold tracking-tight">
               Frequently Asked Questions
             </h2>
             <p className="mt-3 text-[16px] text-ink-2">
@@ -867,7 +867,7 @@ export default function PricingPage() {
       {/* Final Action CTA */}
       <section className="border-t border-line bg-[#0d1414] px-6 py-24 text-center text-white">
         <div className="mx-auto max-w-3xl">
-          <h2 className="text-balance text-[clamp(2rem,4.5vw,3rem)] font-bold leading-tight">
+          <h2 className="text-balance text-[clamp(1.75rem,3.4vw,2.375rem)] font-bold leading-tight">
             Stop overpaying the cloud providers.
           </h2>
           <p className="mt-4 text-[17px] text-zinc-300">

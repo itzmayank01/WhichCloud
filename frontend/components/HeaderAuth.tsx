@@ -51,23 +51,23 @@ function ClerkHeaderAuth() {
 
   if (isSignedIn) {
     return (
-      <div className="flex items-center gap-2 md:gap-3">
+      <div className="flex items-center gap-2 md:gap-2.5">
         <Link
           href="/pricing"
-          className="hidden lg:inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-[12.5px] font-semibold text-accent transition-colors hover:bg-accent/20"
+          className="hidden min-[1340px]:inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-[12px] font-semibold text-accent transition-colors hover:bg-accent/20"
         >
           <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
           Upgrade to Pro
         </Link>
         <Link
           href="/projects"
-          className="hidden sm:inline-block shrink-0 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-[13.5px] font-medium text-ink transition-colors hover:bg-sunk md:text-[14px]"
+          className="hidden sm:inline-block shrink-0 whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[13px] font-medium text-ink transition-colors hover:bg-sunk"
         >
           Projects
         </Link>
         <Link
           href="/dashboard"
-          className="shrink-0 whitespace-nowrap rounded-lg bg-accent px-3 py-1.5 text-[13.5px] font-medium text-canvas transition-opacity hover:opacity-90 md:px-3.5 md:py-2 md:text-[14.5px]"
+          className="shrink-0 whitespace-nowrap rounded-lg bg-accent px-3 py-1.5 text-[13px] font-medium text-canvas transition-opacity hover:opacity-90"
         >
           Workspace
         </Link>
@@ -89,15 +89,17 @@ function ClerkHeaderAuth() {
   }
 
   return (
-    <div className="flex items-center gap-2 md:gap-3">
+    <div className="flex items-center gap-2 md:gap-2.5">
+      {/* Only while the main nav is hidden. Above 1200px the nav carries
+          Pricing itself, and both rendered the word twice in one bar. */}
       <Link
         href="/pricing"
-        className="hidden md:inline-block whitespace-nowrap text-sm font-semibold text-accent transition-colors hover:opacity-85"
+        className="hidden md:max-[1200px]:inline-block whitespace-nowrap text-[13.5px] font-semibold text-accent transition-colors hover:opacity-85"
       >
         Pricing
       </Link>
       <SignInButton>
-        <button className="whitespace-nowrap text-sm text-ink-2 transition-colors hover:text-ink">
+        <button className="whitespace-nowrap text-[13.5px] text-ink-2 transition-colors hover:text-ink">
           Sign in
         </button>
       </SignInButton>
@@ -105,7 +107,7 @@ function ClerkHeaderAuth() {
           the theme toggle: "Sign in" wrapped onto two lines and this button
           ran off the right edge. Sign-in links to sign-up, so it alone stays. */}
       <SignUpButton>
-        <button className="hidden shrink-0 whitespace-nowrap sm:inline-block rounded-lg bg-accent px-3 py-1.5 text-[14px] font-medium text-canvas transition-opacity hover:opacity-90 md:px-4 md:py-2 md:text-[15.5px]">
+        <button className="hidden shrink-0 whitespace-nowrap sm:inline-block rounded-lg bg-accent px-3 py-1.5 text-[13.5px] font-medium text-canvas transition-opacity hover:opacity-90 md:px-3.5">
           Get started
         </button>
       </SignUpButton>
