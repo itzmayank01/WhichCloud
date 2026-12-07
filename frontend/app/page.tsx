@@ -287,7 +287,7 @@ export default function Home() {
 
       {/* plain-English intake, playing itself */}
       <section className="border-t border-line bg-canvas px-6 py-24">
-        <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-2">
+        <div className="mx-auto grid max-w-6xl items-center gap-12 [&>*]:min-w-0 lg:grid-cols-2">
           <div>
             <div className="flex items-center gap-2.5 font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
               <AskBadge />

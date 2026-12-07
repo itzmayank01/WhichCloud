@@ -86,10 +86,18 @@ test.describe("Monetization & Projects QA", () => {
     await expect(page.locator("text=Connected Cloud Accounts")).toBeVisible();
     await expect(page.locator("text=Multi-Env IaC Deployments")).toBeVisible();
 
-    // Switch to Connected Accounts tab
+    // Switch to Connected Accounts tab.
+    //
+    // This asserted "AWS Account: demo" and "Open FinOps Live" — a seeded row
+    // that was deliberately removed, because it made the Connected Accounts
+    // tile report 1 live connection to a visitor who had connected nothing.
+    // The assertion outlived the row and failed on every run afterwards,
+    // which is worse than no test: a permanently red check is one nobody
+    // reads. Signed out, with nothing connected, the right answer is the
+    // empty state, so that is what this now holds the page to.
     await page.click("text=Connected Cloud Accounts");
-    await expect(page.locator("text=AWS Account: demo")).toBeVisible();
-    await expect(page.locator("text=Open FinOps Live")).toBeVisible();
+    await expect(page.locator("text=No cloud accounts connected yet")).toBeVisible();
+    await expect(page.locator("text=AWS Account: demo")).toHaveCount(0);
 
     // Switch to Multi-Env Deployments tab
     await page.click("text=Multi-Env IaC Deployments");

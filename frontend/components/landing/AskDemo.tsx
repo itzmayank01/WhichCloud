@@ -272,7 +272,7 @@ export function AskDemo({ scenarios }: { scenarios: Scenario[] }) {
             }}
           >
             <div className="flex items-center gap-3 rounded-[14px] bg-surface px-4 py-3">
-              <span className="min-h-[1.4em] flex-1 truncate text-left font-mono text-[13.5px] text-ink">
+              <span className="min-h-[1.4em] min-w-0 flex-1 truncate text-left font-mono text-[13.5px] text-ink">
                 {shownTyped || <span className="text-ink-3">Ask something…</span>}
                 {!still && stage === "typing" && (
                   <span className="ml-0.5 inline-block h-[1.05em] w-[0.5ch] translate-y-[0.16em] animate-pulse bg-accent" />

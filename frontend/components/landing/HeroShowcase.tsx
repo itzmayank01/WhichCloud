@@ -470,23 +470,33 @@ function Card({
           them outright, so both the turn and the slide are written here
           together. Pointing at a card turns it flat and brings it forward as
           it steps out. */}
+      {/* The turn belongs to the `lg` composition and only to it. Below that
+          the three panels stack, there is no stage to be set back from -- and
+          a card rotated 9deg under perspective paints WIDER than it is laid
+          out, by more the wider the card. Stacked full-bleed at 768px that
+          came to 35px past the right edge, so the whole landing page scrolled
+          sideways on a tablet. Held in a custom property and applied only at
+          `lg`, because an inline `transform` outranks any class that would
+          otherwise switch it off. */}
       <div
-        className="h-full transition-transform duration-[420ms] ease-out"
-        style={{
-          /* Rotation only, no translateZ. Moving a card along Z scales it
-             under perspective, which made the centre 468px wide against 406
-             for the sides and grew the overlap from 41px to 62px -- it broke
-             the equal sizing and clipped more of the panels underneath. The
-             turn is what reads as depth; the shadow tiers carry the rest. */
-          transform: hovered
-            ? "perspective(1300px) rotateY(0deg) translateX(" +
-              (slide === "left" ? "-32px" : slide === "right" ? "32px" : "0px") +
-              ")"
-            : "perspective(1300px) rotateY(" +
-              (slide === "left" ? "9deg" : slide === "right" ? "-9deg" : "0deg") +
-              ")",
-          transformOrigin: slide === "left" ? "right center" : "left center",
-        }}
+        className="h-full transition-transform duration-[420ms] ease-out [transform:none] lg:[transform:var(--turn)]"
+        style={
+          {
+            /* Rotation only, no translateZ. Moving a card along Z scales it
+               under perspective, which made the centre 468px wide against 406
+               for the sides and grew the overlap from 41px to 62px -- it broke
+               the equal sizing and clipped more of the panels underneath. The
+               turn is what reads as depth; the shadow tiers carry the rest. */
+            "--turn": hovered
+              ? "perspective(1300px) rotateY(0deg) translateX(" +
+                (slide === "left" ? "-32px" : slide === "right" ? "32px" : "0px") +
+                ")"
+              : "perspective(1300px) rotateY(" +
+                (slide === "left" ? "9deg" : slide === "right" ? "-9deg" : "0deg") +
+                ")",
+            transformOrigin: slide === "left" ? "right center" : "left center",
+          } as React.CSSProperties
+        }
       >
       <div className="flex h-full flex-col rounded-2xl border border-line bg-surface elev-2 transition-shadow duration-300 group-hover:elev-3">
         <div className="flex items-center gap-3 border-b border-line px-5 py-4">

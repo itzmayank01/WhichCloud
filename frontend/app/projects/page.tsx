@@ -465,6 +465,30 @@ export default function ProjectsPage() {
             </Link>
           </div>
 
+          {/* The seeded `demo` row was removed so the tile could not report a
+              connection nobody had made, and nothing took its place: with no
+              accounts this tab rendered its heading and then stopped, leaving
+              a blank panel that reads as a page that failed to load rather
+              than as an account list with nothing in it yet. */}
+          {connectedAccounts.length === 0 && (
+            <div className="rounded-xl border border-dashed border-line bg-surface px-5 py-8 text-center">
+              <p className="text-[14px] font-medium text-ink">
+                No cloud accounts connected yet
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-[13px] leading-relaxed text-ink-2">
+                {isSignedIn
+                  ? "Connect one with a read-only role and this tab fills with its live spend, waste signals and FinOps view."
+                  : "Sign in and connect one with a read-only role to track live spend and waste signals here."}
+              </p>
+              <Link
+                href="/connect"
+                className="mt-4 inline-flex rounded-lg border border-line bg-canvas px-3.5 py-2 text-[13.5px] font-medium text-ink transition-colors hover:bg-sunk"
+              >
+                Connect an account
+              </Link>
+            </div>
+          )}
+
           <div className="space-y-4">
             {connectedAccounts.map((acc, idx) => (
               <div

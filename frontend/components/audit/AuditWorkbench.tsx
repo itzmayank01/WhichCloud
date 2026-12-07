@@ -118,7 +118,23 @@ export function AuditWorkbench() {
           matters here: before it resolves, `isSignedIn` is false, and
           flashing "sign in" at someone who already is reads as being
           signed out. */}
-      {isLoaded && !isSignedIn ? (
+      {!isLoaded ? (
+        /* Three states, not two. Gating only on `isLoaded && !isSignedIn`
+           meant that while Clerk was still reading the cookie the ELSE
+           branch ran, so a signed-out visitor was shown the working file
+           picker for a moment: long enough to click it and choose a file,
+           after which the gate swapped in and the upload they had just
+           started went nowhere. Neither answer is known yet, so this says
+           neither -- it holds the same shape so the panel does not jump. */
+        <div
+          aria-busy="true"
+          className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-line bg-sunk px-6 py-10 text-center"
+        >
+          <span className="text-sm font-semibold text-ink-3">
+            Checking your session…
+          </span>
+        </div>
+      ) : !isSignedIn ? (
         <div className="flex flex-col items-center gap-3 rounded-xl border-2 border-dashed border-line-strong bg-sunk px-6 py-10 text-center">
           <span className="text-sm font-semibold text-ink">
             Sign in to audit a bill

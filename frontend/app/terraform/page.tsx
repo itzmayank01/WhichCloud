@@ -280,6 +280,13 @@ function TerraformStudioContent() {
   const [editedCode, setEditedCode] = useState<Record<string, string>>({});
   const [loadingFiles, setLoadingFiles] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /* A spent allowance is an offer, not a failure. The ZIP export already
+     told the two apart; the architecture and Terraform loads did not -- they
+     flattened the ApiError to `err.message` and dropped the 402 with it, so
+     the page answered a plan limit with a red box and a Retry button that
+     could only ever fail again. Held separately so the banner can offer the
+     way out the API actually named. */
+  const [loadUpgrade, setLoadUpgrade] = useState<UpgradePrompt | null>(null);
 
   const [monthlyCost, setMonthlyCost] = useState<number>(0);
   const [region, setRegion] = useState<string>(
@@ -349,6 +356,7 @@ function TerraformStudioContent() {
     setAllOptions([]);
     setInspectedNode(null);
     setError(null);
+    setLoadUpgrade(null);
     setGeneratedFor(null);
     setLoadingRecommendation(true);
     setIsSyncingLive(true);
@@ -393,6 +401,9 @@ function TerraformStudioContent() {
         }
       } catch (err: unknown) {
         if (controller.signal.aborted || reqId !== archReqIdRef.current) return;
+        if (err instanceof ApiError && err.needsUpgrade && err.upgrade) {
+          setLoadUpgrade(err.upgrade);
+        }
         const msg =
           err instanceof Error
             ? err.message
@@ -471,6 +482,9 @@ function TerraformStudioContent() {
         );
       } catch (err: unknown) {
         if (controller.signal.aborted || reqId !== filesReqIdRef.current) return;
+        if (err instanceof ApiError && err.needsUpgrade && err.upgrade) {
+          setLoadUpgrade((prev) => prev ?? err.upgrade!);
+        }
         const msg =
           err instanceof Error
             ? err.message
@@ -941,19 +955,36 @@ resource "whichcloud_cost_report" "ai_curated_report" {
           </div>
         </div>
 
+        {/* Two different refusals, and they do not get the same button. A
+            plan limit is settled -- retrying spends nothing and changes
+            nothing -- so it reads as an offer and links where the API said
+            to go. Anything else may well be transient, and keeps Retry. */}
         {error && (
           <div
             role="alert"
-            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+            className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px] ${
+              loadUpgrade
+                ? "border-accent/40 bg-accent/5 text-ink"
+                : "border-red-300 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+            }`}
           >
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => setSubmitNonce((n) => n + 1)}
-              className="rounded-md border border-red-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-900/40 dark:text-red-100"
-            >
-              Retry
-            </button>
+            <span>{loadUpgrade ? loadUpgrade.detail : error}</span>
+            {loadUpgrade ? (
+              <Link
+                href={loadUpgrade.upgrade_url}
+                className="rounded-md bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-canvas transition-opacity hover:opacity-90"
+              >
+                Upgrade to {loadUpgrade.plan_name}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSubmitNonce((n) => n + 1)}
+                className="rounded-md border border-red-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-900/40 dark:text-red-100"
+              >
+                Retry
+              </button>
+            )}
           </div>
         )}
 
@@ -1482,8 +1513,17 @@ resource "whichcloud_cost_report" "ai_curated_report" {
                     <h2 className="text-[13.5px] font-semibold text-ink">
                       Architecture Topology — {selectedOption}
                     </h2>
+                    {/* The count used to be `nodes?.length || 15`, so with no
+                        topology loaded -- a failed request, a spent allowance,
+                        the first paint -- the badge read "15 services" beside
+                        a panel saying "No topology nodes found". It invented
+                        a figure for a diagram that was not there, and `0 ||
+                        15` meant a genuinely empty topology reported 15 too.
+                        No topology, no count: the region alone. */}
                     <span className="shrink-0 whitespace-nowrap rounded-full border border-line px-2 py-0.5 font-mono text-[10.5px] text-ink-3">
-                      {activeOption?.topology?.nodes?.length || 15} services • {region}
+                      {activeOption?.topology?.nodes?.length
+                        ? `${activeOption.topology.nodes.length} services • ${region}`
+                        : region}
                     </span>
                   </div>
 

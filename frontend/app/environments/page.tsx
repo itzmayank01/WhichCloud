@@ -496,7 +496,13 @@ export default function EnvironmentsPage() {
       </div>
 
       {/* Tabs Navigation */}
-      <div className="mb-6 flex border-b border-line">
+      {/* Five labels this long do not fit a phone: the row is `flex`, which
+          does not wrap, so it ran 295px past the right edge and took the
+          whole page's horizontal scroll with it. Scrolling the strip is what
+          a tab bar is supposed to do when it runs out of room, and it keeps
+          all five reachable -- wrapping them would stack three rows of tabs
+          above the content instead. */}
+      <div className="mb-6 flex overflow-x-auto border-b border-line">
         {[
           { id: "overview", label: "Environment Overview", icon: "lucide:layout-grid" },
           { id: "matrix", label: "Parameterized Differences Matrix", icon: "lucide:table" },
@@ -507,7 +513,7 @@ export default function EnvironmentsPage() {
           <button
             key={t.id}
             onClick={() => setActiveTab(t.id as any)}
-            className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
+            className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
               activeTab === t.id
                 ? "border-accent text-accent"
                 : "border-transparent text-ink-2 hover:border-line hover:text-ink"
@@ -521,7 +527,9 @@ export default function EnvironmentsPage() {
 
       {/* ACTION BAR */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel p-4">
-        <div className="flex items-center gap-2">
+        {/* The outer bar wraps; this group did not, so on a phone the four
+            action buttons stayed on one line and ran off the right edge. */}
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold uppercase text-ink-3">Actions for {selectedEnvName}:</span>
           <button
             onClick={() => handleDeploy(true)}

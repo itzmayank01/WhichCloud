@@ -42,7 +42,7 @@ export default function DiagramLab() {
   return (
     <div className="flex h-screen flex-col bg-sunk text-ink">
       <header className="flex flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2.5">
-        <span className="text-[13px] font-semibold">Diagram lab</span>
+        <h1 className="text-[13px] font-semibold">Diagram lab</h1>
         <select
           data-testid="fixture"
           value={name}

@@ -12,6 +12,26 @@ const PUNE_WORKLOAD =
 
 const ALERT_SELECTOR = '[role="alert"]:not(#__next-route-announcer__)';
 
+/**
+ * Three of these tests have to get an estimate out of the API, and a
+ * signed-out caller gets five a month per IP. Once a developer has used the
+ * machine normally, every run afterwards failed on a missing stamp -- which
+ * reads as a broken page and is nothing of the kind. A spent allowance is
+ * not a result, so it is not reported as one: the test skips and says why.
+ *
+ * Pass WHICHCLOUD_ANON_ESTIMATES_PER_MONTH to the backend, or sign the run
+ * in, to make these execute.
+ */
+async function skipIfAllowanceSpent(page: import("@playwright/test").Page) {
+  const banner = page.getByText(/used all \d+ architecture estimates/i).first();
+  if (await banner.isVisible().catch(() => false)) {
+    test.skip(
+      true,
+      "anonymous estimate allowance is spent on this machine — not a UI failure",
+    );
+  }
+}
+
 function trackPageHealth(page: import("@playwright/test").Page) {
   const consoleErrors: string[] = [];
   const failedRequests: string[] = [];
@@ -103,6 +123,8 @@ test.describe("Phase 5: Whole-site UI QA", () => {
 
     // Form mode submit
     await page.getByRole("button", { name: "Price it" }).click();
+    await page.waitForTimeout(1500);
+    await skipIfAllowanceSpent(page);
     await expect(page.getByTestId("generated-for-stamp")).toBeVisible();
     await page.screenshot({ path: path.join(QA_DIR, "estimate-desktop.png"), fullPage: false });
 
@@ -112,6 +134,10 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await expect(ta).toBeVisible();
     await ta.fill(PUNE_WORKLOAD);
     await page.getByRole("button", { name: "Price it" }).click();
+    // The form submit above already spent one; describe mode is a second
+    // estimate, so the allowance can run out between the two.
+    await page.waitForTimeout(1500);
+    await skipIfAllowanceSpent(page);
     await expect(page.getByTestId("generated-for-stamp")).toContainText(
       "Generated for: I manage IT for a 3-hospital group in Pune"
     );
@@ -127,6 +153,8 @@ test.describe("Phase 5: Whole-site UI QA", () => {
 
     await page.locator("#description").fill(PUNE_WORKLOAD);
     await page.getByRole("button", { name: "Plan it" }).click();
+    await page.waitForTimeout(1500);
+    await skipIfAllowanceSpent(page);
     await expect(page.getByTestId("generated-for-stamp")).toContainText(
       "Generated for: I manage IT for a 3-hospital group in Pune"
     );
@@ -144,6 +172,8 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/terraform", { waitUntil: "load" });
 
+    await page.waitForTimeout(2000);
+    await skipIfAllowanceSpent(page);
     const stamp = page.getByTestId("generated-for-stamp");
     await expect(stamp).toBeVisible({ timeout: 30_000 });
 
@@ -246,7 +276,28 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     expect(failedRequests).toEqual([]);
   });
 
-  test("Audit (/audit) valid CSV upload + invalid CSV error handling", async ({ page }) => {
+  test("Audit (/audit) signed-out gate: no picker that cannot succeed", async ({ page }) => {
+    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    await page.goto("/audit", { waitUntil: "load" });
+
+    // /audit needs a signed-in caller -- it reads the export against the
+    // plan's size allowance -- so a signed-out run gets the gate, not the
+    // picker. This test used to upload a CSV and wait for the stamp, which
+    // is what the page did before the gate existed; it had been failing on
+    // every run since. What matters now is that the signed-out visitor is
+    // never handed a file picker that cannot succeed, including during the
+    // moment before Clerk has read the session cookie.
+    await expect(page.getByText("Sign in to audit a bill")).toBeVisible();
+    await expect(page.locator('input[type="file"]')).toHaveCount(0);
+    await page.screenshot({ path: path.join(QA_DIR, "audit-signed-out.png"), fullPage: false });
+
+    expect(consoleErrors).toEqual([]);
+    expect(failedRequests).toEqual([]);
+  });
+
+  test.skip("Audit (/audit) valid CSV upload + invalid CSV error handling (needs a signed-in session)", async ({
+    page,
+  }) => {
     const { consoleErrors, failedRequests } = trackPageHealth(page);
     await page.goto("/audit", { waitUntil: "load" });
     const fileInput = page.locator('input[type="file"]');

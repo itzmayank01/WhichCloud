@@ -1,5 +1,19 @@
 import { test, expect } from "@playwright/test";
 
+/** See full-site-qa.spec.ts: a signed-out caller gets five estimates a month
+ *  per IP, and once they are spent this test cannot reach the behaviour it
+ *  is about. A spent allowance is not a UI failure, so it skips rather than
+ *  going red for a reason nobody can read off the result. */
+async function skipIfAllowanceSpent(page: import("@playwright/test").Page) {
+  const banner = page.getByText(/used all \d+ architecture estimates/i).first();
+  if (await banner.isVisible().catch(() => false)) {
+    test.skip(
+      true,
+      "anonymous estimate allowance is spent on this machine — not a UI failure",
+    );
+  }
+}
+
 const WORKLOAD_A =
   "I manage IT for a 3-hospital group in Pune. We want to move patient appointments, records and lab reports online so doctors and front desk can access them from all three sites. About 450 staff use it, roughly 6,000 record lookups a day, with peaks in the morning. Patient data must stay inside India and cannot be lost. Downtime during OPD hours is unacceptable. Budget is about $900 a month.";
 
@@ -17,6 +31,7 @@ test.describe("Phase 1: Stale-result fix on /terraform", () => {
     await page.goto("/terraform", { waitUntil: "networkidle" });
 
     // Wait for initial render to settle before editing
+    await skipIfAllowanceSpent(page);
     const stamp = page.getByTestId("generated-for-stamp");
     await expect(stamp).toBeVisible();
 
