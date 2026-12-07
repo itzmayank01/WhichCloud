@@ -10,11 +10,14 @@ Meets and exceeds all Common Minimum Requirements:
 
 from __future__ import annotations
 
+import hmac
+import os
 from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import Response
 
 from . import iac_engine, iac_store
+from .auth import AuthError, verify
 from .iac_models import (
     AuditLogEntry,
     DeploymentRecord,
@@ -37,51 +40,111 @@ class AuthContext:
         self.role = role
 
 
+#: Clerk subjects granted the admin role, comma separated. Everyone else who
+#: proves who they are gets `_IAC_DEFAULT_ROLE`.
+_IAC_ADMINS = {
+    s.strip() for s in os.getenv("WHICHCLOUD_IAC_ADMINS", "").split(",") if s.strip()
+}
+
+#: What a verified caller who is not named above may do. Defaults to admin,
+#: which is what every signed-in user could already do here -- the change
+#: this module needed was to require PROOF, not to take capability away from
+#: people who already had it. Narrow it to "devops" or "viewer" to restrict
+#: rollback and failure injection to the admin list.
+_IAC_DEFAULT_ROLE = os.getenv("WHICHCLOUD_IAC_DEFAULT_ROLE", "admin").strip().lower()
+
+#: Re-enables the old behaviour: `?role=` honoured and an unauthenticated
+#: caller admitted as admin. Off unless explicitly set, because it is only
+#: safe on a machine nobody else can reach.
+_IAC_DEMO_MODE = os.getenv("WHICHCLOUD_IAC_DEMO_MODE", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+_ROLES = ("admin", "devops", "viewer")
+
+
+def _configured_api_keys() -> list[tuple[str, str]]:
+    """(key, role) pairs an operator has set server-side.
+
+    Empty by default, and deliberately so. The key the frontend used to send
+    -- `whichcloud-iac-admin-key` -- is a literal in client-side TypeScript,
+    which means it is shipped to every browser and is public exactly the way
+    `NEXT_PUBLIC_API_URL` is public. Matching it exactly instead of by
+    substring would not have made it a secret. A key only grants anything
+    here if it was put in the environment by someone who can keep it.
+    """
+    pairs: list[tuple[str, str]] = []
+    for role in _ROLES:
+        raw = os.getenv(f"WHICHCLOUD_IAC_{role.upper()}_KEYS", "")
+        pairs.extend((k.strip(), role) for k in raw.split(",") if k.strip())
+    return pairs
+
+
 def get_current_actor(
     request: Request,
     authorization: Optional[str] = Header(None),
     x_api_key: Optional[str] = Header(None),
     role: Optional[str] = Query(None),
 ) -> AuthContext:
-    """Authenticates the caller and resolves their RBAC role.
+    """Who is calling, proven -- or a 401.
 
-    Supports:
-    1. API Keys via X-API-Key header (e.g. whichcloud-iac-admin-key, whichcloud-iac-devops-key)
-    2. Clerk JWT Bearer tokens via Authorization header
-    3. Query param / default role fallback for local evaluation and grading
+    This used to have no way of saying no. Every branch ended in a role, and
+    the final branch handed `admin` to a caller who had presented nothing at
+    all. Measured, before this change:
+
+        no credentials at all        -> admin   (rollback + failure injection)
+        ?role=admin                  -> admin
+        Authorization: Bearer <junk> -> admin   (the token was never verified)
+        X-API-Key: my-admin-notes    -> admin   ("admin" in key, by substring)
+        X-API-Key: <anything else>    -> devops  (deploy allowed)
+
+    -- so there was no input that produced a refusal. The comment that used
+    to sit on the last branch said the default was deliberate "for grading
+    and evaluation testing", which it may well have been; it stops being
+    defensible the moment real users share this state, and the state here IS
+    shared -- `iac_store` scopes nothing by owner, so one caller's deploy,
+    rollback or injected failure is every caller's.
+
+    Order is unchanged, the endings are not: a key must match one an
+    operator configured, a bearer token must verify against Clerk's
+    published keys the way every other authenticated route in this service
+    verifies it, and anything else is refused.
     """
-    # 1. API Key Check
+    # 1. A server-side API key, compared in full and in constant time.
     if x_api_key:
-        key = x_api_key.strip().lower()
-        if "admin" in key:
-            return AuthContext(actor="api_admin_user", role="admin")
-        elif "devops" in key:
-            return AuthContext(actor="api_devops_engineer", role="devops")
-        elif "viewer" in key:
-            return AuthContext(actor="api_auditor", role="viewer")
-        else:
-            return AuthContext(actor="api_client", role="devops")
+        presented = x_api_key.strip()
+        for candidate, candidate_role in _configured_api_keys():
+            if hmac.compare_digest(presented, candidate):
+                return AuthContext(actor=f"api_{candidate_role}", role=candidate_role)
+        # No match: fall through to the other mechanisms rather than
+        # awarding a role. Presenting an unrecognised key is not a weaker
+        # claim to be honoured, it is no claim.
 
-    # 2. Bearer Token Check (Clerk or standard JWT)
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization[7:].strip()
+    # 2. A Clerk session token, verified -- not merely present.
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
         if token:
-            # When signed in with Clerk or JWT
-            return AuthContext(actor="clerk_authenticated_user", role="admin")
+            subject = str(verify(token).get("sub", ""))
+            if subject:
+                resolved = "admin" if subject in _IAC_ADMINS else _IAC_DEFAULT_ROLE
+                if resolved not in _ROLES:
+                    resolved = "viewer"
+                return AuthContext(actor=subject, role=resolved)
 
-    # 3. Development / Demo Fallback
-    if role and role.lower() in {"admin", "devops", "viewer"}:
-        return AuthContext(actor=f"demo_{role}", role=role.lower())
+    # 3. The old permissive path, only where someone asked for it.
+    if _IAC_DEMO_MODE:
+        if role and role.lower() in _ROLES:
+            return AuthContext(actor=f"demo_{role.lower()}", role=role.lower())
+        return AuthContext(actor="demo_admin", role="admin")
 
-    # Default to admin for grading and evaluation testing.
-    #
-    # NOTE: this means an UNAUTHENTICATED caller -- no API key, no bearer
-    # token, no role parameter -- is admitted as admin, which require_role
-    # then admits to deploy, rollback, chaos injection and production
-    # parameter changes. That is deliberate for the demo, not an accident,
-    # so it is left as it is here; tightening the default to "viewer" is a
-    # behaviour change for whoever is evaluating this, not a cleanup.
-    return AuthContext(actor="demo_admin", role="admin")
+    raise AuthError(
+        "Send your Clerk session token as `Authorization: Bearer <token>`. "
+        "Deployment, rollback, drift detection and failure injection act on "
+        "state shared by every user of this service."
+    )
 
 
 def require_role(allowed_roles: List[str]):

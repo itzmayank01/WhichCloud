@@ -20,6 +20,25 @@ from whichcloud import iac_store
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _configured_iac_keys(monkeypatch):
+    """Make the three keys these tests present real, configured credentials.
+
+    They used to work by accident: `get_current_actor` matched the SUBSTRING
+    "admin"/"devops"/"viewer" inside whatever key arrived, and awarded
+    `devops` to anything that matched none of them -- so no key could be
+    rejected and "my-admin-notes" was an admin credential. Keys are now
+    compared in full against ones an operator set in the environment, which
+    is what this fixture does. Setting them here rather than defaulting to
+    them in code is the point: these three names are published in the test
+    suite and were shipped in the client bundle, so they are not secrets and
+    must not grant anything on their own.
+    """
+    monkeypatch.setenv("WHICHCLOUD_IAC_ADMIN_KEYS", "whichcloud-iac-admin-key")
+    monkeypatch.setenv("WHICHCLOUD_IAC_DEVOPS_KEYS", "whichcloud-iac-devops-key")
+    monkeypatch.setenv("WHICHCLOUD_IAC_VIEWER_KEYS", "whichcloud-iac-viewer-key")
+
+
 def test_get_environments():
     res = client.get("/api/iac/environments")
     assert res.status_code == 200

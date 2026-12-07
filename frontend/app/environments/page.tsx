@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
 import {
   iacApi,
@@ -170,6 +171,7 @@ export default function EnvironmentsPage() {
   const [selectedTfFile, setSelectedTfFile] = useState<string>("terraform.tfvars");
 
   const [actionInProgress, setActionInProgress] = useState<string | null>(null);
+  const { getToken } = useAuth();
   const [consoleLogs, setConsoleLogs] = useState<string[]>([]);
   const [failureReport, setFailureReport] = useState<IacFailureIncidentRecord | null>(null);
   const [activeTab, setActiveTab] = useState<"overview" | "matrix" | "terraform" | "deployments" | "failure-lab">("overview");
@@ -238,6 +240,26 @@ export default function EnvironmentsPage() {
     environments[0] ||
     DEFAULT_IAC_ENVIRONMENTS[0];
 
+  /** The caller's Clerk token, or null having already said why.
+   *
+   *  Deploy, rollback, drift detection and failure injection all act on IaC
+   *  state that is shared by everyone -- nothing scopes it per owner -- so
+   *  the backend now requires a verified identity rather than admitting an
+   *  anonymous caller as admin. Asking here, rather than letting the call
+   *  fail, is the difference between "sign in to do this" and a raw 401. */
+  const requireToken = async (action: string): Promise<string | null> => {
+    const token = await getToken().catch(() => null);
+    if (!token) {
+      setConsoleLogs([
+        `[AUTH] ${action} needs you to be signed in.`,
+        "[AUTH] These actions change environment state that every user of this workspace sees,",
+        "[AUTH] so they are no longer available to anonymous visitors.",
+      ]);
+      return null;
+    }
+    return token;
+  };
+
   // Actions
   const handleDeploy = async (dryRun: boolean = false) => {
     try {
@@ -246,13 +268,16 @@ export default function EnvironmentsPage() {
         `[INIT] Starting ${dryRun ? "Plan" : "Apply"} workflow for environment '${selectedEnvName}'...`,
       ]);
 
+      const token = await requireToken(dryRun ? "Terraform Plan" : "Terraform Apply");
+      if (!token) return;
+
       const dep = await iacApi.deploy({
         environment_name: selectedEnvName,
         dry_run_only: dryRun,
         parameter_overrides: {
           desired_capacity: selectedEnv.parameters.desired_capacity,
         },
-      });
+      }, token);
 
       setConsoleLogs(dep.execution_logs);
       await loadData();
@@ -271,10 +296,13 @@ export default function EnvironmentsPage() {
       setActionInProgress("Executing Automated Rollback...");
       setConsoleLogs([`[ROLLBACK] Reverting '${selectedEnvName}' infrastructure...`]);
 
+      const token = await requireToken("Rollback");
+      if (!token) return;
+
       const dep = await iacApi.rollback({
         environment_name: selectedEnvName,
         reason: "User initiated safe state reversion from WhichCloud UI",
-      });
+      }, token);
 
       setConsoleLogs(dep.execution_logs);
       await loadData();
@@ -288,10 +316,13 @@ export default function EnvironmentsPage() {
   const handleDriftScan = async (autoRemediate: boolean = false) => {
     try {
       setActionInProgress(autoRemediate ? "Remediating Cloud Drift..." : "Scanning Cloud Drift...");
+      const token = await requireToken("Drift detection");
+      if (!token) return;
+
       const audit = await iacApi.detectDrift({
         environment_name: selectedEnvName,
         auto_remediate: autoRemediate,
-      });
+      }, token);
       setConsoleLogs([
         `[DRIFT-SCAN] Checked ${selectedEnvName} infrastructure state.`,
         `[DRIFT-SCAN] Detected Drifts: ${audit.drift_count}`,
@@ -308,10 +339,13 @@ export default function EnvironmentsPage() {
   const handleSimulateFailure = async (scenario: string) => {
     try {
       setActionInProgress(`Injecting Failure: ${scenario}...`);
+      const token = await requireToken("Failure injection");
+      if (!token) return;
+
       const result = await iacApi.simulateFailure({
         environment_name: selectedEnvName,
         scenario_type: scenario,
-      });
+      }, token);
       setFailureReport(result);
       setConsoleLogs([
         `[CHAOS-TEST] Injected failure scenario: ${scenario}`,
