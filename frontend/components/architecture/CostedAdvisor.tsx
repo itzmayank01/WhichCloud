@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@clerk/nextjs";
 import {
   api,
   money,
@@ -130,6 +131,7 @@ function DownloadTerraformButton({
   option: string;
 }) {
   const router = useRouter();
+  const { getToken } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -145,7 +147,13 @@ function DownloadTerraformButton({
     setBusy(true);
     setError("");
     try {
-      const blob = await api.describeExportTf({ description, option });
+      /* The token was missing entirely here. /describe/export.tf is
+         Pro-gated, so this download answered 401 for every caller --
+         including the Pro subscribers it is sold to. */
+      const blob = await api.describeExportTf(
+        { description, option },
+        (await getToken()) ?? undefined,
+      );
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -188,6 +196,7 @@ function DownloadTerraformButton({
 }
 
 export function CostedAdvisor() {
+  const { getToken } = useAuth();
   const [description, setDescription] = useState("");
   const [result, setResult] = useState<Recommendation | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -203,7 +212,11 @@ export function CostedAdvisor() {
          it to refine the diagram's labels; with the diagram withdrawn that
          was a second model call per request buying nothing -- and model
          calls are the scarce resource here, not latency. */
-      const answer = await api.describe({ description });
+      const answer = await api.describe(
+        { description },
+        undefined,
+        (await getToken()) ?? undefined,
+      );
       setResult(answer);
       setSelected(
         recommend(answer.options)?.pick.label ??

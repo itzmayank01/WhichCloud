@@ -1070,8 +1070,16 @@ export const api = {
     provider?: string;
   }) => post<Advice>("/advise", body),
 
-  describe: (body: Record<string, unknown>, signal?: AbortSignal) =>
-    post<Recommendation>("/describe", body, undefined, undefined, signal),
+  /* `token` is not optional decoration: /describe is metered per owner,
+     and a call without it is counted against the shared anonymous pool
+     (5/month per IP) no matter who is signed in. This parameter did not
+     exist, so every caller was anonymous by construction -- a paying user
+     could exhaust the free pool and then be told to sign in. */
+  describe: (
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    token?: string,
+  ) => post<Recommendation>("/describe", body, undefined, token, signal),
 
   // ---------------------------------------------------------------- billing
   //

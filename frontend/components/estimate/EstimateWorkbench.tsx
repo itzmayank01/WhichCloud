@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useAuth } from "@clerk/nextjs";
 import { PricedDiagram } from "@/components/PricedDiagram";
 import { API_BASE, money, postJson, type Option, type Recommendation } from "@/lib/api";
 
@@ -125,6 +126,15 @@ export function EstimateWorkbench() {
      nowhere in sight. `run=1` means price it on arrival; without it the
      text is prefilled and left for them to submit. */
   const searchParams = useSearchParams();
+  /* Who is asking.
+     This component never sent one. /plan and /terraform both do, and the
+     backend meters /describe and /recommend per owner -- so every signed-in
+     visitor to this page, paid plan included, was billed against the
+     ANONYMOUS pool of 5/month shared across everyone on that IP. Once it
+     ran out they were told "you have used all 5 available without an
+     account this month. Signing in gives you your own allowance" while
+     signed in, which is both wrong and impossible to act on. */
+  const { getToken } = useAuth();
   const handedDescription = searchParams.get("describe")?.trim() ?? "";
   const runOnArrival = searchParams.get("run") === "1" && handedDescription !== "";
 
@@ -217,8 +227,11 @@ export function EstimateWorkbench() {
          TypeError -- "Failed to fetch" rendered beside the Price it button,
          which says nothing about whose fault it is or whether pressing it
          again would help. */
+      /* `?? undefined` so a signed-out visitor still gets the anonymous
+         allowance rather than an Authorization header saying "null". */
       const data = await postJson<Recommendation>(path, body, {
         signal: controller.signal,
+        token: (await getToken()) ?? undefined,
       });
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
 

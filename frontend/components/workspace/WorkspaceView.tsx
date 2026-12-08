@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useAuth } from "@clerk/nextjs";
 import {
   api,
   money,
@@ -258,6 +259,9 @@ function DownloadTerraformButton({
  *  together -- a bar that fills toward a deadline the server does not
  *  actually enforce is worse than no bar at all. */
 export function WorkspaceView({ name }: { name: string | null }) {
+  /* Metered per owner. Without this the call lands on the shared anonymous
+     allowance regardless of who is signed in -- see lib/api.ts's describe. */
+  const { getToken } = useAuth();
   const [description, setDescription] = useState("");
   const [asked, setAsked] = useState("");
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
@@ -369,6 +373,7 @@ export function WorkspaceView({ name }: { name: string | null }) {
           ...(chosenShape ? { archetype: chosenShape } : {}),
         },
         controller.signal,
+        (await getToken()) ?? undefined,
       );
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
 
