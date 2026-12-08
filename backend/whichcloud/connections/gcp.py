@@ -16,6 +16,7 @@ which for a committed-use customer is the entire point of their discount.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import date, timedelta
@@ -31,7 +32,12 @@ from .models import BillingFact, Setup, SetupStep, VerifyResult
 #: cannot even be written.
 SA_JSON_ENV = "WHICHCLOUD_GCP_SA_JSON"
 
-_SCOPE = "https://www.googleapis.com/auth/bigquery"
+#: Wide on purpose, and safe to be: an OAuth scope only caps what a token
+#: MAY do, and IAM decides what it CAN. The customer's bindings (BigQuery
+#: Data Viewer on one dataset, Viewer on the projects they choose) are the
+#: real limit. The narrower bigquery scope made the Compute inventory
+#: unreadable even where the customer had granted Viewer.
+_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
 
 
@@ -58,14 +64,22 @@ def our_service_account_email() -> str:
         return ""
 
 
+#: (token, expires_at). One identity per deployment, so one entry. Every
+#: query used to sign a fresh JWT and exchange it -- a scan runs four.
+_TOKEN_CACHE: list[tuple[str, float]] = []
+
+
 def _access_token() -> str:
-    """A bearer token, via the JWT grant.
+    """A bearer token, via the JWT grant, reused until near expiry.
 
     Signed here rather than through google-auth: the dependency exists to
     do exactly this one exchange, and pulling the whole client library in
     for it would be the largest thing in the image.
     """
     import time
+
+    if _TOKEN_CACHE and _TOKEN_CACHE[0][1] > time.time():
+        return _TOKEN_CACHE[0][0]
 
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -109,18 +123,65 @@ def _access_token() -> str:
         timeout=30,
     )
     response.raise_for_status()
-    return response.json()["access_token"]
+    payload = response.json()
+    token = payload["access_token"]
+    _TOKEN_CACHE[:] = [(token, time.time() + int(payload.get("expires_in", 3600)) - 120)]
+    return token
+
+
+def ownership_label(owner: str) -> str:
+    """The dataset label that says this owner may read it.
+
+    Every customer grants the SAME service account -- ours -- so a grant
+    alone proves nothing about who is asking: anyone who learned another
+    company's project and dataset names could connect them and read that
+    company's bill through the read the company gave us. AWS closes this
+    with an External ID; this is GCP's equivalent. Setting a label needs
+    bigquery.datasets.update, which only the dataset's own admins hold, so
+    a label carrying THIS owner's key is something only they can put there.
+
+    Derived from the owner rather than stored: setup and verify agree with
+    no pending row, and it need not be secret -- an attacker who knows a
+    victim's key still cannot write it onto the victim's dataset, and their
+    own key on it is what they would need. A key rather than a value, so
+    several people can each connect the same dataset.
+    """
+    return "whichcloud_" + hashlib.sha256(f"whichcloud-gcp-owner:{owner}".encode()).hexdigest()[:24]
+
+
+def check_ownership(config: dict, owner: str) -> None:
+    """Raise ValueError unless the dataset carries `owner`'s label."""
+    project = (config.get("project_id") or "").strip()
+    dataset = (config.get("dataset") or "").strip()
+    _table({**config, "table": config.get("table") or "x"})  # identifiers only
+    label = ownership_label(owner)
+    response = httpx.get(
+        f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}",
+        headers={"Authorization": f"Bearer {_access_token()}"},
+        timeout=30,
+    )
+    if response.status_code >= 400:
+        raise ValueError(_explain(response))
+    if label not in (response.json().get("labels") or {}):
+        raise ValueError(
+            f"{project}:{dataset} does not carry your WhichCloud label yet. It shows "
+            "the dataset is yours to connect -- the service account you granted is "
+            "shared by every WhichCloud customer. Run:\n"
+            f"bq update --set_label {label}:reader {project}:{dataset}"
+        )
 
 
 def setup(config: dict) -> Setup:
     email = our_service_account_email() or f"<{SA_JSON_ENV} not configured>"
     project = config.get("project_id") or "<your-project>"
     dataset = config.get("dataset") or "<your-billing-dataset>"
+    label = config.get("ownership_label") or "<your-whichcloud-label>"
     return Setup(
         grants=(
             "Read-only access to the BigQuery dataset your billing export "
-            "writes to. Nothing else in your project is reachable, and "
-            "removing the IAM binding revokes it."
+            "writes to, and -- only if you grant Viewer -- read-only access "
+            "to resource configuration in the projects you choose. Removing "
+            "the IAM bindings revokes it."
         ),
         stores_secret=False,
         steps=[
@@ -150,15 +211,39 @@ def setup(config: dict) -> Setup:
                     f"# project it reads from:\n"
                     f"gcloud projects add-iam-policy-binding {project} \\\n"
                     f"  --member='serviceAccount:{email}' \\\n"
-                    f"  --role='roles/bigquery.jobUser'"
+                    f"  --role='roles/bigquery.jobUser'\n\n"
+                    f"# Marks the dataset as yours to connect. The account above\n"
+                    f"# is shared by every WhichCloud customer, so the grant\n"
+                    f"# alone cannot show who is asking:\n"
+                    f"bq update --set_label {label}:reader {project}:{dataset}"
+                ),
+                language="bash",
+            ),
+            SetupStep(
+                title="Optional: let us find idle resources",
+                body=(
+                    "Costs work with step 2 alone. To also find unattached "
+                    "disks, unused static IPs and stopped VMs that still pay "
+                    "for storage, grant Viewer on each project you want "
+                    "scanned. Viewer reads configuration only; it cannot "
+                    "change anything or read data inside your databases or "
+                    "buckets. The Compute Engine API must be enabled in "
+                    "those projects (it is, if they run any VMs)."
+                ),
+                snippet=(
+                    f"gcloud projects add-iam-policy-binding <PROJECT_TO_SCAN> \\\n"
+                    f"  --member='serviceAccount:{email}' \\\n"
+                    f"  --role='roles/viewer'"
                 ),
                 language="bash",
             ),
             SetupStep(
                 title="Tell us where it landed",
                 body=(
-                    "The project id, the dataset, and the export table — "
-                    "the detailed table is named gcp_billing_export_resource_v1_*."
+                    "The project id and the dataset. The export table is "
+                    "found automatically. Queries run as BigQuery jobs in "
+                    "that project, so they appear on its bill; each one "
+                    "reads only the last six months of the export."
                 ),
             ),
         ],
@@ -181,6 +266,12 @@ def _table(config: dict) -> str:
         if not all(ch.isalnum() or ch in "-_:." for ch in part):
             raise ValueError(f"{part!r} is not a valid BigQuery identifier.")
     return f"`{project}.{dataset}.{table}`"
+
+
+#: Pages of a single query result. BigQuery returns ~10 MB per page, and
+#: reading only the first silently dropped every row after it -- for a
+#: large export, most of the bill.
+_MAX_PAGES = 50
 
 
 def _query(config: dict, sql: str, params: list | None = None) -> list[dict]:
@@ -212,10 +303,84 @@ def _query(config: dict, sql: str, params: list | None = None) -> list[dict]:
 
     fields = [f["name"] for f in body.get("schema", {}).get("fields", [])]
     rows = []
-    for row in body.get("rows", []):
-        values = [cell.get("v") for cell in row.get("f", [])]
-        rows.append(dict(zip(fields, values)))
+
+    def collect(page: dict) -> None:
+        for row in page.get("rows", []):
+            values = [cell.get("v") for cell in row.get("f", [])]
+            rows.append(dict(zip(fields, values)))
+
+    collect(body)
+    job = body.get("jobReference") or {}
+    page_token = body.get("pageToken")
+    for _ in range(_MAX_PAGES):
+        if not page_token or not job.get("jobId"):
+            break
+        page = httpx.get(
+            f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries/{job['jobId']}",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"pageToken": page_token, "location": job.get("location", "")} if job.get("location") else {"pageToken": page_token},
+            timeout=180,
+        )
+        if page.status_code >= 400:
+            raise ValueError(_explain(page))
+        page_body = page.json()
+        collect(page_body)
+        page_token = page_body.get("pageToken")
     return rows
+
+
+#: The two tables Google's billing export writes. Detailed first: it is a
+#: superset of standard, and the only one that itemises cost per resource.
+_EXPORT_PREFIXES = ("gcp_billing_export_resource_v1_", "gcp_billing_export_v1_")
+
+
+def discover_table(config: dict) -> str:
+    """Find the export table in the dataset, so nobody has to type it.
+
+    The table's name ends in the billing account id with dashes swapped for
+    underscores -- `gcp_billing_export_resource_v1_01A2B3_C4D5E6_F7G8H9` --
+    which nobody remembers, and the connect page never asked for it. So the
+    one field `_table` needed was never sent, and every GCP connection made
+    through the page failed.
+    """
+    project = (config.get("project_id") or "").strip()
+    dataset = (config.get("dataset") or "").strip()
+    if not (project and dataset):
+        raise ValueError("A GCP connection needs a project id and a dataset.")
+    token = _access_token()
+    names: list[str] = []
+    page_token = None
+    for _ in range(20):
+        params = {"maxResults": 1000}
+        if page_token:
+            params["pageToken"] = page_token
+        response = httpx.get(
+            f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}/tables",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+            timeout=30,
+        )
+        if response.status_code >= 400:
+            raise ValueError(_explain(response))
+        body = response.json()
+        names.extend(
+            str((t.get("tableReference") or {}).get("tableId") or "")
+            for t in body.get("tables") or []
+        )
+        page_token = body.get("nextPageToken")
+        if not page_token:
+            break
+    for prefix in _EXPORT_PREFIXES:
+        matches = sorted(n for n in names if n.startswith(prefix))
+        if matches:
+            return matches[0]
+    raise ValueError(
+        f"No billing export table in {project}:{dataset}. Google names it "
+        "gcp_billing_export_resource_v1_<billing account> (detailed) or "
+        "gcp_billing_export_v1_<billing account> (standard), and creates it "
+        "a few hours after the export is switched on. If you enabled the "
+        "export recently, try again later."
+    )
 
 
 def _explain(response: httpx.Response) -> str:
@@ -238,8 +403,15 @@ def _explain(response: httpx.Response) -> str:
     return f"BigQuery refused: {message}"
 
 
-def verify(config: dict, secret: str = "") -> VerifyResult:
+def verify(config: dict, secret: str = "", owner: str | None = None) -> VerifyResult:
+    """`owner`, when given, must have labelled the dataset -- see
+    ownership_label. The API always passes it."""
+    config = dict(config)
     try:
+        if owner is not None:
+            check_ownership(config, owner)
+        if not (config.get("table") or "").strip():
+            config["table"] = discover_table(config)
         table = _table(config)
         rows = _query(
             config,
@@ -253,15 +425,33 @@ def verify(config: dict, secret: str = "") -> VerifyResult:
     if not rows:
         return VerifyResult(ok=False, message="The export table is empty.")
     latest = rows[0].get("latest") or "no rows yet"
+    detailed = config["table"].startswith(_EXPORT_PREFIXES[0])
     return VerifyResult(
         ok=True,
         account_id=config.get("project_id", ""),
-        message=f"Read the export. Latest usage date: {latest}.",
+        message=(
+            f"Read {config['table']}. Latest usage date: {latest}."
+            + (
+                ""
+                if detailed
+                else " This is the standard export, so costs cannot be broken down "
+                "per resource; switch on the detailed export for that."
+            )
+        ),
+        # Returned so the caller can store it: the next read should not
+        # have to list the dataset again.
+        data={"table": config["table"], "detailed": detailed},
     )
 
 
 #: Credits are an array per row. Unnesting and summing them is the
 #: difference between a list price and what the customer actually pays.
+#:
+#: `cost` is in the billing account's currency -- rupees, for an account
+#: billed in India -- and everything downstream reads these as dollars.
+#: Google puts its own rate on every row (`currency_conversion_rate`,
+#: local units per USD), so dividing by it gives the USD figure Google
+#: itself would quote, with no exchange rate of ours involved.
 _SQL = """
 SELECT
   DATE(usage_start_time)                        AS usage_date,
@@ -269,8 +459,9 @@ SELECT
   IFNULL(location.region, '')                   AS region,
   IFNULL(sku.description, '')                   AS resource_type,
   IFNULL(project.id, '')                        AS account_id,
-  SUM(cost)                                     AS cost,
-  SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)) AS credits,
+  SUM(cost / IFNULL(NULLIF(currency_conversion_rate, 0), 1)) AS cost,
+  SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)
+      / IFNULL(NULLIF(currency_conversion_rate, 0), 1))       AS credits,
   SUM(IFNULL(usage.amount, 0))                  AS usage_amount,
   ANY_VALUE(IFNULL(usage.unit, ''))             AS usage_unit
 FROM {table}

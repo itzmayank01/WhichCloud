@@ -1293,6 +1293,16 @@ export const api = {
   githubRepos: (token?: string) =>
     get<GitHubReposResponse>("/api/github/repos", 0, token),
 
+  /** One-time commands for a deploy identity and state bucket in the
+   *  user's own cloud. Instructions only -- nothing is created or stored. */
+  githubDeploySetup: (body: Record<string, unknown>, token?: string) =>
+    post<GitHubDeploySetup>("/api/github/deploy/setup", body, undefined, token),
+
+  /** Commit the project plus its plan/apply workflow to a new branch of
+   *  the user's repository and open a pull request. Pro-gated like the ZIP. */
+  githubDeploy: (body: Record<string, unknown>, token?: string) =>
+    post<GitHubDeployResult>("/api/github/deploy", body, undefined, token),
+
   // FinOps Live sends account telemetry and executes real infrastructure
   // actions, so every call here takes the Clerk session token -- same
   // reasoning as savedArchitectures/deleteArchitecture above. The backend
@@ -1401,6 +1411,11 @@ export type ConnectionSetup = {
    *  Five faults with five different fixes; the page used to name one of
    *  them and hedge. */
   identity_problem?: string;
+  /** GCP only: the service account the customer grants access to. Comes
+   *  from the deployment's own credentials -- never a hard-coded address. */
+  service_account_email?: string;
+  /** GCP: the dataset label key that proves the caller controls the dataset. */
+  ownership_label?: string;
   existing_connection?: {
     account_id: string;
     role_arn: string;
@@ -1436,6 +1451,23 @@ export type GitHubRepo = {
   pushed_at: string | null;
   html_url: string;
   default_branch: string;
+};
+
+export type GitHubDeploySetup = {
+  steps: ConnectionSetupStep[];
+  deploy_environment: string;
+  terraform_version: string;
+};
+
+export type GitHubDeployResult = {
+  url: string;
+  number: number;
+  branch: string;
+  base: string;
+  files: string[];
+  /** Secrets and repository variables the workflow reads that still have
+   *  to be set in the repository (Settings → Secrets and variables). */
+  inputs: { name: string; kind: "secret" | "variable" }[];
 };
 
 export type GitHubReposResponse = {
@@ -1482,6 +1514,14 @@ export type FinOpsLiveResponse = {
     synced_at: string;
     status: string;
     resource_count: number;
+    /** USD unless the provider could not give a USD figure. */
+    currency?: string;
+    /** AWS: Cost Explorer could not be read, so spend shows as zero. */
+    cost_error?: string;
+    /** Azure: the inventory could not be read; costs are still real. */
+    inventory_error?: string;
+    /** GCP: projects skipped for want of Viewer, and why. */
+    inventory_skipped?: Record<string, string>;
   };
   summary: {
     total_monthly_usd: number;

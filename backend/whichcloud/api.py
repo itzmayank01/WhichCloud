@@ -50,6 +50,8 @@ from .pricing import store
 from .pricing.models import REGIONS
 from .auth import current_owner, finops_owner
 from . import entitlements, plans
+# Aliased: a bare `secrets` reads as the standard library's module.
+from . import secrets as secret_store
 from .requirements import Requirement
 
 @contextlib.asynccontextmanager
@@ -1068,6 +1070,55 @@ class DescribeExportIn(BaseModel):
     provider: Literal["aws", "gcp", "azure"] | None = None
     #: Same convenience as `PlanExportIn.environment` -- see there.
     environment: Literal["dev", "prod"] = "dev"
+    #: The editor's own files, by path: edits to generated files and files
+    #: the person created. The ZIP is regenerated server-side, so without
+    #: this every edit and every new file in the studio was silently left
+    #: out of the download.
+    workspace: dict[str, str] = Field(default_factory=dict)
+    #: Generated paths the person deleted in the studio.
+    removed: list[str] = Field(default_factory=list)
+
+
+#: Bounds on what a workspace may add to an export. Generous for a real
+#: project; small enough that the export route cannot be used to zip
+#: arbitrary payloads.
+_WORKSPACE_MAX_FILES = 200
+_WORKSPACE_MAX_BYTES = 2_000_000
+
+
+def _workspace_path(path: str) -> str:
+    """A safe relative path inside the archive, or a 400.
+
+    Rejects absolute paths, `..`, backslashes and control characters, so a
+    crafted workspace cannot place an entry outside the extraction root
+    ("zip slip") when someone unzips the download.
+    """
+    clean = (path or "").strip()
+    parts = clean.split("/")
+    if (
+        not clean
+        or len(clean) > 200
+        or clean.startswith("/")
+        or "\\" in clean
+        or any(ord(ch) < 32 for ch in clean)
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise HTTPException(400, f"{path!r} is not a valid file path for the project.")
+    return clean
+
+
+def _apply_workspace(files: dict, body: "DescribeExportIn") -> dict:
+    """The generated project with the studio's edits laid over it."""
+    if len(body.workspace) > _WORKSPACE_MAX_FILES:
+        raise HTTPException(400, f"A project can hold at most {_WORKSPACE_MAX_FILES} files.")
+    if sum(len(v.encode()) for v in body.workspace.values()) > _WORKSPACE_MAX_BYTES:
+        raise HTTPException(400, "The project's files add up to more than 2 MB.")
+    merged = dict(files)
+    for path in body.removed:
+        merged.pop(_workspace_path(path), None)
+    for path, content in body.workspace.items():
+        merged[_workspace_path(path)] = content
+    return merged
 
 
 class SaveArchitectureIn(BaseModel):
@@ -2375,6 +2426,29 @@ def describe_export_terraform_route(
     """
     from fastapi.responses import Response
 
+    from . import deploy_github, terraform_export
+
+    files = _export_files(body)
+    # The CI workflow and state backend ride along in every download, so a
+    # project committed as-is can plan and apply from GitHub Actions without
+    # anything further from us -- see deploy_github.
+    files = deploy_github.with_ci(files, body.provider or "aws", body.environment)
+    return Response(
+        content=terraform_export.zip_bytes(files),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="whichcloud-terraform.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _export_files(body: DescribeExportIn) -> dict[str, str]:
+    """The project for one option, with the studio's workspace laid over it.
+
+    Shared by the ZIP download and the GitHub pull request, so what someone
+    downloads and what lands in their repository are the same files.
+    """
     from . import terraform_export, terraform_export_azure, terraform_export_gcp
 
     description = body.description.strip() if body.description else ""
@@ -2408,15 +2482,9 @@ def describe_export_terraform_route(
                 idx = 2
             tier = plan.tiers[idx] if idx < len(plan.tiers) else plan.tiers[0]
             files = generator.generate(tier.spec, tier.estimate, environment=body.environment)
-            archive = terraform_export.zip_bytes(files)
-            return Response(
-                content=archive,
-                media_type="application/zip",
-                headers={
-                    "Content-Disposition": 'attachment; filename="whichcloud-terraform.zip"',
-                    "Cache-Control": "no-store",
-                },
-            )
+            return _apply_workspace(files, body)
+    except HTTPException:
+        raise
     except Exception:
         pass
 
@@ -2447,15 +2515,7 @@ def describe_export_terraform_route(
         raise HTTPException(404, f"no priced option named {body.option!r}")
 
     files = generator.generate(option.spec, option.estimate, environment=body.environment)
-    archive = terraform_export.zip_bytes(files)
-    return Response(
-        content=archive,
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": 'attachment; filename="whichcloud-terraform.zip"',
-            "Cache-Control": "no-store",
-        },
-    )
+    return _apply_workspace(files, body)
 
 
 #: What a plan without `terraform_zip` may read. /pricing sells Free a
@@ -3005,6 +3065,8 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
     #: covering five faults with five different fixes.
     identity_problem = ""
     existing_connection = None
+    service_account_email = ""
+    ownership_label = ""
 
     if p == "aws":
         from whichcloud.connections import aws as conn_aws
@@ -3072,10 +3134,28 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
             {"title": s.title, "body": s.body, "snippet": s.snippet, "language": s.language}
             for s in setup_obj.steps
         ]
+        # Asked before the person goes and creates a service principal, so
+        # a deployment that cannot hold their secret says so up front.
+        if not secret_store.available():
+            identity_problem = (
+                "This deployment cannot store an Azure client secret yet "
+                f"({secret_store.KEY_ENV} is not set), so Azure cannot be connected."
+            )
     elif p == "gcp":
         from whichcloud.connections import gcp as conn_gcp
 
-        setup_obj = conn_gcp.setup(cfg)
+        # The identity the customer grants access to. The connect page used
+        # to show a hard-coded address belonging to nobody, so a customer
+        # who followed it exactly granted access to an account this
+        # deployment does not hold, and verification could never succeed.
+        service_account_email = conn_gcp.our_service_account_email()
+        if not service_account_email:
+            identity_problem = (
+                f"This deployment has no GCP identity ({conn_gcp.SA_JSON_ENV} "
+                "is not set), so there is no service account to grant access to."
+            )
+        ownership_label = conn_gcp.ownership_label(owner)
+        setup_obj = conn_gcp.setup({**cfg, "ownership_label": ownership_label})
         grants = setup_obj.grants
         stores_secret = setup_obj.stores_secret
         steps = [
@@ -3104,6 +3184,8 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         "our_account_id": our_account_id,
         "identity_problem": identity_problem,
         "existing_connection": existing_connection,
+        "service_account_email": service_account_email,
+        "ownership_label": ownership_label,
     }
 
 
@@ -3164,11 +3246,19 @@ def connection_verify(
     elif p == "azure":
         from whichcloud.connections import azure as conn_azure
 
+        # Refused before Azure is contacted: verifying a secret we would
+        # then have to either drop or store in the clear helps nobody.
+        if not secret_store.available():
+            raise HTTPException(
+                503,
+                f"This deployment cannot store an Azure client secret yet "
+                f"({secret_store.KEY_ENV} is not set). Nothing was sent to Azure.",
+            )
         res = conn_azure.verify(creds)
     elif p == "gcp":
         from whichcloud.connections import gcp as conn_gcp
 
-        res = conn_gcp.verify(creds)
+        res = conn_gcp.verify(creds, owner=owner)
     elif p == "github":
         from whichcloud.connections import github as conn_gh
 
@@ -3183,9 +3273,8 @@ def connection_verify(
     #
     # `creds` holds the role ARN and external id for AWS -- identifiers, not
     # secrets. The AssumeRole design exists so nothing worth stealing is at
-    # rest here. (Azure's client secret would need the `secret` BYTEA column
-    # and Fernet before that provider is wired up; it is not, and this only
-    # runs for a provider whose read path exists.)
+    # rest here. Azure's client secret is the exception, and is sealed
+    # below.
     if res.ok:
         # GitHub's `github_token` is a real secret (repo read access),
         # unlike AWS's role ARN/external id above -- it is read once for
@@ -3194,9 +3283,35 @@ def connection_verify(
         # that is never written cannot later leak from a dump or a log of
         # this table.
         saved_config = creds
+        sealed: Optional[bytes] = None
         if p == "github":
             saved_config = {k: v for k, v in creds.items() if k != "github_token"}
+        elif p == "azure":
+            # The client secret is the one credential this product holds.
+            # It used to be written here verbatim -- `saved_config = creds`
+            # -- into the plain JSONB `config` column, readable by anyone
+            # who could read the table. Now it is sealed into `secret`, and
+            # `config` keeps only the identifiers.
+            from whichcloud.connections import azure as conn_azure
+
+            tenant, client_id, client_secret, subscription = conn_azure._credentials(creds)
+            sealed = secret_store.seal(client_secret)
+            saved_config = {
+                "tenant_id": tenant,
+                "client_id": client_id,
+                "subscription_id": subscription,
+                "subscription_name": str((res.data or {}).get("subscription_name") or ""),
+            }
+        elif p == "gcp":
+            # Discovered during verify; stored so the next read does not
+            # have to list the dataset again.
+            saved_config = {**creds, **{
+                k: v for k, v in (res.data or {}).items() if k in ("table", "detailed")
+            }}
         try:
+            save_kwargs: dict = {}
+            if sealed is not None:
+                save_kwargs["secret"] = sealed
             store.save_connection(
                 owner=owner,
                 provider=p,
@@ -3204,7 +3319,10 @@ def connection_verify(
                 account_id=res.account_id or "",
                 config=saved_config,
                 status="active",
+                **save_kwargs,
             )
+            if p in ("azure", "gcp") and res.account_id:
+                _invalidate_provider_cache(p, res.account_id)
             if p == "aws" and res.account_id:
                 try:
                     from whichcloud.connections.aws_live import invalidate_cache
@@ -3311,6 +3429,79 @@ def github_oauth_callback(
     return RedirectResponse(f"{target}?connected=1")
 
 
+def _public_base_url(request: Request) -> str:
+    """This backend's public address, as GitHub must call it back.
+
+    WHICHCLOUD_PUBLIC_URL if set; otherwise from the proxy's forwarded
+    headers, since behind Render's proxy the request itself arrives as
+    plain http on an internal host.
+    """
+    explicit = os.getenv("WHICHCLOUD_PUBLIC_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host", request.headers.get("host", request.url.netloc))
+    return f"{proto}://{host}"
+
+
+@app.get("/api/github/app/manifest")
+def github_app_manifest(request: Request):
+    """One click creates the GitHub App, with its credentials delivered to
+    this server by GitHub itself -- see github_app.manifest.
+
+    Refused once an App is configured, so it cannot be used to replace it.
+    The App's owner is checked at the callback, so anyone else who opens
+    this page only creates an App on their own account that is discarded.
+    """
+    import html as _html
+    import json as _json
+
+    from fastapi.responses import HTMLResponse
+
+    if github_app.is_configured():
+        raise HTTPException(409, "A GitHub App is already configured on this server.")
+    if not secret_store.available():
+        raise HTTPException(503, f"Set {secret_store.KEY_ENV} first: the App's credentials are stored sealed with it.")
+    frontend = os.getenv("WHICHCLOUD_FRONTEND_URL", "").strip()
+    manifest = github_app.manifest(_public_base_url(request), frontend)
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Create the WhichCloud GitHub App</title>"
+        '<form id=f method=post action="https://github.com/settings/apps/new">'
+        f'<input type=hidden name=manifest value="{_html.escape(_json.dumps(manifest), quote=True)}">'
+        "<p>Sending you to GitHub to create the WhichCloud App…</p>"
+        "<button type=submit>Continue to GitHub</button></form>"
+        "<script>document.getElementById('f').submit()</script>"
+    )
+
+
+@app.get("/api/github/app/manifest/callback")
+def github_app_manifest_callback(code: str = ""):
+    """GitHub's redirect after the App is created: store its credentials."""
+    import html as _html
+
+    from fastapi.responses import HTMLResponse
+
+    if github_app.is_configured():
+        raise HTTPException(409, "A GitHub App is already configured on this server.")
+    try:
+        creds = github_app.convert_manifest_code(code)
+    except github_app.GitHubAppError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    from . import app_credentials
+
+    try:
+        app_credentials.save(github_app.STORED_NAME, creds)
+    except Exception as exc:
+        raise HTTPException(503, f"GitHub created the App but it could not be stored: {type(exc).__name__}") from exc
+    github_app._last_load = 0.0
+    github_app.load_stored()
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>GitHub App created</title>"
+        f"<p>Created <b>{_html.escape(str(creds['slug']))}</b> and stored its credentials sealed. "
+        "WhichCloud users can now install it from the Connect GitHub page.</p>"
+    )
+
+
 @app.get("/api/github/repos")
 def github_repos(owner: str = Depends(current_owner)) -> dict:
     """This owner's repos: everything their installation(s) grant, plus
@@ -3341,6 +3532,126 @@ def github_repos(owner: str = Depends(current_owner)) -> dict:
         "repos": sorted(repos.values(), key=lambda r: r["pushed_at"] or "", reverse=True),
         "errors": errors,
     }
+
+
+class GitHubDeployIn(DescribeExportIn):
+    """A project, and where in which repository to propose it."""
+
+    repo: str
+    #: Folder in the repository. "." is the root.
+    directory: str = "infra"
+    branch: str = ""
+    #: Identifiers for the deploy identity and state -- see
+    #: deploy_github.DeploySettings. None of them is a secret; blank ones
+    #: become repository variables to set later.
+    settings: dict[str, str] = Field(default_factory=dict)
+
+
+class GitHubDeploySetupIn(BaseModel):
+    provider: Literal["aws", "gcp", "azure"] = "aws"
+    repo: str = ""
+    environment: Literal["dev", "prod"] = "dev"
+    settings: dict[str, str] = Field(default_factory=dict)
+
+
+def _deploy_settings(provider: str, environment: str, directory: str, raw: dict) -> "deploy_github.DeploySettings":
+    from . import deploy_github
+
+    allowed = {
+        f.name for f in dataclasses.fields(deploy_github.DeploySettings)
+    } - {"provider", "environment", "directory"}
+    settings = deploy_github.DeploySettings(
+        provider=provider,
+        environment=environment,
+        directory=directory.strip().strip("/") or ".",
+        **{k: str(v).strip() for k, v in raw.items() if k in allowed},
+    )
+    try:
+        settings.validate()
+    except deploy_github.DeployError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return settings
+
+
+@app.post("/api/github/deploy/setup")
+def github_deploy_setup(body: GitHubDeploySetupIn, owner: str = Depends(current_owner)) -> dict:
+    """The one-time commands for a deploy identity and state bucket.
+
+    Instructions only: nothing is created and nothing is stored.
+    """
+    settings = _deploy_settings(body.provider, body.environment, ".", body.settings)
+    from . import deploy_github
+
+    steps = deploy_github.setup_steps(settings, body.repo.strip())
+    return {
+        "steps": [dataclasses.asdict(step) for step in steps],
+        "deploy_environment": deploy_github.DEPLOY_ENVIRONMENT,
+        "terraform_version": deploy_github.TERRAFORM_VERSION,
+    }
+
+
+@app.post("/api/github/deploy")
+def github_deploy(
+    body: GitHubDeployIn,
+    owner: str = Depends(current_owner),
+    ctx: entitlements.PlanContext = Depends(
+        entitlements.require_feature("terraform_zip", "The full production Terraform export")
+    ),
+) -> dict:
+    """Open a pull request with the project and its plan/apply workflow.
+
+    Gated exactly like the ZIP: it is the same project, delivered to a
+    repository instead of a download. Only a repository one of this
+    owner's own installations grants can be written to.
+    """
+    from . import deploy_github
+
+    repo = body.repo.strip()
+    installation_id = None
+    for inst in store.list_github_installations(owner):
+        try:
+            names = {r["full_name"].lower() for r in github_app.list_installation_repos(inst["installation_id"])}
+        except github_app.GitHubAppError:
+            continue
+        if repo.lower() in names:
+            installation_id = inst["installation_id"]
+            break
+    if installation_id is None:
+        raise HTTPException(
+            403,
+            f"{repo} is not a repository your WhichCloud GitHub App installation can reach. "
+            "Install the App on it first.",
+        )
+
+    provider = (body.provider or "aws").lower()
+    settings = _deploy_settings(provider, body.environment, body.directory, body.settings)
+    project = _export_files(body)
+    try:
+        files = deploy_github.repository_files(project, settings)
+        token = github_app.installation_token(installation_id)
+        branch = body.branch.strip() or f"whichcloud/{deploy_github._slug(settings.directory, settings.environment)}"
+        pr = deploy_github.open_pull_request(
+            token,
+            repo,
+            files,
+            branch=branch,
+            title=f"WhichCloud: {body.option} {provider.upper()} infrastructure ({body.environment})",
+            body=(
+                f"Generated by WhichCloud from: _{body.description.strip()[:300]}_\n\n"
+                "The workflow runs `terraform plan` on this pull request -- the plan is in the "
+                "run summary. Merging plans again against the merged code and applies exactly "
+                "that plan, once someone approves it on the "
+                f"`{deploy_github.DEPLOY_ENVIRONMENT}` environment.\n\n"
+                "Before merging, finish the one-time setup on the WhichCloud Terraform page "
+                "(deploy identity, state bucket, required reviewers)."
+            ),
+        )
+    except deploy_github.DeployError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except github_app.GitHubAppError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    workflow = next(v for k, v in files.items() if k.startswith(".github/workflows/"))
+    return {**pr, "files": sorted(files), "inputs": deploy_github.repository_inputs(workflow)}
 
 
 @app.post("/api/github/webhook")
@@ -3420,6 +3731,87 @@ def _aws_credentials_for(owner: str) -> dict:
     return creds
 
 
+#: Providers whose live read goes through `_provider_scan` below. AWS has
+#: its own path (AssumeRole + boto3); GitHub has no bill to read.
+_SCANNED_PROVIDERS = ("azure", "gcp")
+
+
+def _invalidate_provider_cache(provider: str, account_id: Optional[str] = None) -> None:
+    if provider == "azure":
+        from whichcloud.connections.azure_live import invalidate_cache
+    elif provider == "gcp":
+        from whichcloud.connections.gcp_live import invalidate_cache
+    else:
+        return
+    invalidate_cache(account_id)
+
+
+def _provider_scan(owner: str, provider: str, sync: bool = False) -> dict:
+    """THIS caller's Azure or GCP account, scanned -- or a 4xx saying why not.
+
+    Resolved by owner, never by the `account_id` query parameter: the
+    parameter is what the page asked for, the connection row is what this
+    person is allowed to read. Same rule as `_aws_credentials_for`.
+    """
+    label = {"azure": "Azure subscription", "gcp": "GCP billing export"}[provider]
+    try:
+        conn = store.get_connection(owner, provider)
+    except Exception as exc:
+        raise HTTPException(503, f"Could not read your connection: {exc}") from exc
+    if not conn or conn.get("status") != "active" or not conn.get("account_id"):
+        raise HTTPException(
+            409,
+            f"Connect your own {label} first. WhichCloud reads cost and "
+            "resource data through read-only access you grant, so there is "
+            "nothing to show until that exists.",
+        )
+
+    cfg = conn.get("config") or {}
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg)
+        except Exception:
+            cfg = {}
+
+    if sync:
+        _invalidate_provider_cache(provider, conn.get("account_id"))
+
+    try:
+        if provider == "azure":
+            from whichcloud.connections import azure_live
+
+            try:
+                secret = secret_store.open_sealed(store.get_connection_secret(owner, "azure"))
+            except secret_store.SecretsUnavailable as exc:
+                raise HTTPException(503, str(exc)) from exc
+            if not secret:
+                # Connected before secrets were sealed (the secret was never
+                # kept), or the row was edited by hand. Either way the only
+                # fix is to paste it again.
+                raise HTTPException(
+                    409,
+                    "This Azure connection has no stored client secret. "
+                    "Reconnect it to paste the secret again.",
+                )
+            return azure_live.scan(cfg, secret)
+
+        from whichcloud.connections import gcp, gcp_live
+
+        if not (cfg.get("table") or "").strip():
+            cfg = {**cfg, "table": gcp.discover_table(cfg)}
+        return gcp_live.scan(cfg)
+    except HTTPException:
+        raise
+    except (ValueError, PermissionError) as exc:
+        # The provider refused, with a reason written for the reader (a
+        # role removed, a secret expired, an export table gone).
+        raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:
+        import logging
+        logging.getLogger("whichcloud.api").error("%s scan failed: %s", provider, exc)
+        raise HTTPException(502, f"Could not read your {label}: {exc}") from exc
+
+
 def _optional_owner(authorization: str | None) -> str | None:
     if not authorization or not authorization.lower().startswith("bearer "):
         return None
@@ -3464,12 +3856,15 @@ def finops_live(
         except KeyError:
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        return _provider_scan(finops_owner(current_owner(authorization)), p, sync)["live"]
+
     if p != "aws":
         raise HTTPException(
             501,
-            f"Live cost data for {p} is not implemented yet. WhichCloud can "
-            "price and compare architectures on every cloud, but reading an "
-            "existing bill is wired up for AWS only so far.",
+            f"Live cost data for {p} is not implemented. WhichCloud reads "
+            "existing bills from AWS, Azure and GCP.",
         )
 
     from whichcloud.auth import current_owner
@@ -3515,8 +3910,13 @@ def finops_resources(
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
         return {"resources": rows, "provider": p, "account_id": "demo"}
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        scan = _provider_scan(finops_owner(current_owner(authorization)), p, sync)
+        return {"resources": scan["resources"], "provider": p, "account_id": scan["live"]["account"]["id"]}
+
     if p != "aws":
-        raise HTTPException(501, f"Resource inventory for {p} is not implemented yet.")
+        raise HTTPException(501, f"Resource inventory for {p} is not implemented.")
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3564,8 +3964,13 @@ def finops_issues(
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
         return {"issues": issues, "provider": p, "account_id": "demo"}
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        scan = _provider_scan(finops_owner(current_owner(authorization)), p, sync)
+        return {"issues": scan["issues"], "provider": p, "account_id": scan["live"]["account"]["id"]}
+
     if p != "aws":
-        raise HTTPException(501, f"Waste detection for {p} is not implemented yet.")
+        raise HTTPException(501, f"Waste detection for {p} is not implemented.")
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3721,8 +4126,12 @@ def finops_planning(
         except KeyError:
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        return _provider_scan(finops_owner(current_owner(authorization)), p, sync)["planning"]
+
     if p != "aws":
-        raise HTTPException(501, f"Budget and forecast for {p} is not implemented yet.")
+        raise HTTPException(501, f"Budget and forecast for {p} is not implemented.")
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3768,7 +4177,19 @@ def _categorize_service(service: str) -> str:
     for keywords, label in _SERVICE_CATEGORIES:
         if any(k.lower() in service.lower() for k in keywords):
             return label
-    return "Other"
+    # The list above is Cost Explorer's wording. Azure's "Virtual Machines"
+    # and GCP's "Compute Engine" are not in it, and every Azure and GCP row
+    # read "Other" until this fallback.
+    from whichcloud.connections.finops_payload import categorize
+
+    kind = categorize(service)
+    if kind == "compute":
+        # `categorize` reads anything unrecognised as compute; a report
+        # column should say Other unless the name actually says compute.
+        compute_words = ("compute", "virtual machine", "kubernetes", "app service",
+                         "functions", "container", "cloud run")
+        return "Compute" if any(w in service.lower() for w in compute_words) else "Other"
+    return {"networking": "Network", "cache": "Database"}.get(kind, kind.title())
 
 
 def _first_of_month_minus(d, months: int):
@@ -3821,8 +4242,8 @@ def finops_reports(
         except KeyError:
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
 
-    if p != "aws":
-        raise HTTPException(501, f"Cost reports for {p} are not implemented yet.")
+    if p != "aws" and p not in _SCANNED_PROVIDERS:
+        raise HTTPException(501, f"Cost reports for {p} are not implemented.")
 
     owner = finops_owner(current_owner(authorization))
 
@@ -3830,17 +4251,19 @@ def finops_reports(
 
     from whichcloud.connections import aws as aws_conn
 
-    try:
-        conn = store.get_connection(owner, "aws")
-    except Exception as exc:
-        raise HTTPException(503, f"Could not read your connection: {exc}") from exc
-    if not conn:
-        raise HTTPException(
-            409,
-            "Connect your own AWS account first. WhichCloud reads cost "
-            "reports through a role you create in your account, so there is "
-            "nothing to show until that role exists.",
-        )
+    conn: dict = {}
+    if p == "aws":
+        try:
+            conn = store.get_connection(owner, "aws") or {}
+        except Exception as exc:
+            raise HTTPException(503, f"Could not read your connection: {exc}") from exc
+        if not conn:
+            raise HTTPException(
+                409,
+                "Connect your own AWS account first. WhichCloud reads cost "
+                "reports through a role you create in your account, so there is "
+                "nothing to show until that role exists.",
+            )
 
     b = bin.lower()
     today = date.today()
@@ -3858,14 +4281,22 @@ def finops_reports(
             f"⇄ {month_start:%b %d} - {today:%b %d, %Y}"
         )
 
-    try:
-        facts = list(aws_conn.fetch(conn["config"] or {}, "", fetch_start, tomorrow))
-    except ValueError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    except Exception as exc:
-        import logging
-        logging.getLogger("whichcloud.api").error("Cost Explorer fetch failed: %s", exc)
-        raise HTTPException(502, f"Could not read Cost Explorer: {exc}") from exc
+    if p in _SCANNED_PROVIDERS:
+        # The scan already read six months of daily facts for the planning
+        # chart; the report is a different cut of the same rows, so it
+        # costs no second round of throttled cost queries.
+        scan = _provider_scan(owner, p)
+        facts = [f for f in scan["facts"] if fetch_start <= f.usage_date < tomorrow]
+        conn = {"account_id": scan["live"]["account"]["id"]}
+    else:
+        try:
+            facts = list(aws_conn.fetch(conn["config"] or {}, "", fetch_start, tomorrow))
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except Exception as exc:
+            import logging
+            logging.getLogger("whichcloud.api").error("Cost Explorer fetch failed: %s", exc)
+            raise HTTPException(502, f"Could not read Cost Explorer: {exc}") from exc
 
     def _sum(rows) -> float:
         return round(float(sum(f.unblended_usd for f in rows)), 2)
@@ -3991,7 +4422,7 @@ def finops_reports(
             "resource": service,
             "category": _categorize_service(service),
             "subcategory": "",
-            "account": f"AWS ({account_label})",
+            "account": f"{p.upper()} ({account_label})",
             "region": region,
             "accrued_usd": round(amount, 2),
             "prev_usd": round(prev_amount, 2) if prev_amount is not None else None,
@@ -4001,7 +4432,7 @@ def finops_reports(
         })
 
     return {
-        "report_name": f"All Resources (AWS {account_label})",
+        "report_name": f"All Resources ({p.upper()} {account_label})",
         "timeframe": "Trailing 6 months" if b == "monthly" else "Month to Date",
         "date_range": f"{fetch_start:%b %Y} - {today:%b %Y}" if b == "monthly" else f"{month_start:%b %d} - {today:%b %d, %Y}",
         "comparing_label": comparing_label,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
 from botocore.exceptions import ClientError
@@ -129,11 +130,17 @@ def test_multi_user_connect_verify_me_and_strict_finops_isolation(
         ce_client = MagicMock()
         spend = "123.45" if acct == "111111111111" else "456.78"
         svc = "Amazon EC2" if acct == "111111111111" else "Amazon RDS"
+        # A DAILY response grouped by SERVICE and REGION, as the live scan
+        # asks for: one day of spend, inside the trailing 30-day window.
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
         ce_client.get_cost_and_usage.return_value = {
             "ResultsByTime": [
                 {
-                    "Groups": [{"Keys": [svc], "Metrics": {"UnblendedCost": {"Amount": spend}}}],
-                    "Total": {"UnblendedCost": {"Amount": spend}},
+                    "TimePeriod": {"Start": yesterday, "End": date.today().isoformat()},
+                    "Groups": [{
+                        "Keys": [svc, "us-east-1"],
+                        "Metrics": {"UnblendedCost": {"Amount": spend, "Unit": "USD"}},
+                    }],
                 }
             ]
         }

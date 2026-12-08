@@ -31,7 +31,8 @@ class SecretsUnavailable(RuntimeError):
     """Raised rather than storing a credential in the clear."""
 
 
-#: A urlsafe base64 32-byte key, as produced by:
+#: A Fernet key, or any value of 32+ random characters (stretched with
+#: SHA-256; Render's "Generate" produces one). A Fernet key comes from:
 #:     python -c "from cryptography.fernet import Fernet;
 #:                print(Fernet.generate_key().decode())"
 KEY_ENV = "WHICHCLOUD_SECRETS_KEY"
@@ -53,11 +54,21 @@ def _cipher():
         )
     try:
         return Fernet(key.encode())
-    except Exception as exc:
+    except Exception:
+        pass
+    # Any other long random value -- e.g. Render's "Generate" button, which
+    # yields standard base64 that Fernet rejects -- is stretched into a key.
+    # Sound for a high-entropy input, and it means the key can be created
+    # by the host without anyone ever copying it anywhere.
+    if len(key) < 32:
         raise SecretsUnavailable(
-            f"{KEY_ENV} is not a valid Fernet key (needs 32 url-safe "
-            f"base64-encoded bytes): {exc}"
-        ) from exc
+            f"{KEY_ENV} is too short to be a key: use a Fernet key or at "
+            "least 32 random characters."
+        )
+    import base64
+    import hashlib
+
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
 
 
 def available() -> bool:

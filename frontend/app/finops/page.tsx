@@ -197,12 +197,12 @@ function FinOpsContent() {
 
         // Ask the backend for this signed-in user's real connected account
         // (works across devices/browsers without hardcoding any account ID).
-        if (!effectiveId && token && provider === "aws") {
+        if (!effectiveId && token) {
           try {
             const mine = await api.myConnections(token);
-            const awsConn = mine.connections.find((c) => c.provider === "aws" && c.account_id);
-            if (awsConn) {
-              effectiveId = awsConn.account_id;
+            const conn = mine.connections.find((c) => c.provider === provider && c.account_id);
+            if (conn) {
+              effectiveId = conn.account_id;
             }
           } catch {
             // Fall through to notConnected if lookup fails
@@ -346,7 +346,7 @@ function FinOpsContent() {
           </h2>
           <p className="mt-2 text-[13.5px] leading-relaxed text-ink-3">
             {unsupported
-              ? "WhichCloud prices and compares architectures on every cloud, but reading an existing bill is wired up for AWS only so far. This page would rather say so than show you invented figures."
+              ? "WhichCloud reads existing bills from AWS, Azure and GCP. This provider has no bill to read here, and this page would rather say so than show you invented figures."
               : refused
                 ? "Your sign-in does not have access to this account's cost data. Connect an account of your own to see its spend here."
                 : "FinOps Live reads cost and usage from an account you connect. Nothing is shown until one is linked to your sign-in."}
@@ -522,6 +522,36 @@ function FinOpsContent() {
                 Live {data.account.cloud_label}
               </span>
             </div>
+
+            {/* What the scan could not read, said where the figures are. A
+                partial read that looks complete is the failure to avoid. */}
+            {(() => {
+              const notes: string[] = [];
+              const acct = data.account;
+              if (acct.currency && acct.currency !== "USD") {
+                notes.push(
+                  `Figures are in ${acct.currency}, as billed: the provider would not give a USD amount for this account, so the currency switch does not convert them.`,
+                );
+              }
+              if (acct.cost_error) notes.push(acct.cost_error);
+              if (acct.inventory_error) {
+                notes.push(`Costs are real, but the resource inventory could not be read: ${acct.inventory_error}`);
+              }
+              const skipped = Object.keys(acct.inventory_skipped ?? {});
+              if (skipped.length) {
+                notes.push(
+                  `Idle-resource checks skipped for ${skipped.join(", ")}: grant the WhichCloud service account Viewer on ${skipped.length === 1 ? "that project" : "those projects"} to include them.`,
+                );
+              }
+              if (!notes.length) return null;
+              return (
+                <div className="mt-3 space-y-1 rounded-lg border border-caution/40 bg-caution-wash px-3 py-2 text-[12.5px] text-caution">
+                  {notes.map((n) => (
+                    <p key={n}>{n}</p>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Quick Utility Actions */}

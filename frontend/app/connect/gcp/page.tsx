@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
 import { api } from "@/lib/api";
@@ -18,7 +18,55 @@ export default function ConnectGcpPage() {
   const [copiedSa, setCopiedSa] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const serviceAccount = "etl-runner-12@whichcloud-gcp-etl-prod.iam.gserviceaccount.com";
+  /* The deployment's own identity, from the backend. This was a hard-coded
+     address belonging to nobody, so a customer who followed the page exactly
+     granted access to an account WhichCloud does not hold. */
+  const [serviceAccount, setServiceAccount] = useState("");
+  const [setupProblem, setSetupProblem] = useState("");
+  const [ownershipLabel, setOwnershipLabel] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const token = await getToken();
+        if (!token) return;
+        const res = await api.connectionSetup("gcp", {}, token);
+        if (!mounted) return;
+        setServiceAccount(res.service_account_email ?? "");
+        setSetupProblem(res.identity_problem ?? "");
+        setOwnershipLabel(res.ownership_label ?? "");
+      } catch (err) {
+        if (mounted) {
+          setSetupProblem(
+            err instanceof Error
+              ? `Could not load WhichCloud's service account: ${err.message}`
+              : "Could not load WhichCloud's service account.",
+          );
+        }
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [getToken]);
+
+  const sa = serviceAccount || "<WHICHCLOUD_SERVICE_ACCOUNT>";
+  const grantCmd = `bq add-iam-policy-binding \\
+  --member='serviceAccount:${sa}' \\
+  --role='roles/bigquery.dataViewer' \\
+  ${projectId.trim() || "<PROJECT_ID>"}:${datasetId.trim() || "<DATASET>"}
+
+gcloud projects add-iam-policy-binding ${projectId.trim() || "<PROJECT_ID>"} \\
+  --member='serviceAccount:${sa}' \\
+  --role='roles/bigquery.jobUser'
+
+# Marks the dataset as yours to connect
+bq update --set_label ${ownershipLabel || "<YOUR_WHICHCLOUD_LABEL>"}:reader \\
+  ${projectId.trim() || "<PROJECT_ID>"}:${datasetId.trim() || "<DATASET>"}`;
+  const viewerCmd = `gcloud projects add-iam-policy-binding <PROJECT_TO_SCAN> \\
+  --member='serviceAccount:${sa}' \\
+  --role='roles/viewer'`;
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +96,7 @@ export default function ConnectGcpPage() {
           provider: "gcp",
           id: accId,
           name: `Google Cloud project (${accId})`,
-          region: "us-central1",
+          region: "",
         });
         router.push(
           `/finops?provider=gcp&account_id=${encodeURIComponent(accId)}`
@@ -126,8 +174,11 @@ export default function ConnectGcpPage() {
             WhichCloud GCP Service Account
           </p>
           <div className="relative mt-2 flex items-center justify-between rounded-xl border border-line bg-canvas p-3.5">
-            <code className="font-mono text-[13.5px] text-ink">{serviceAccount}</code>
+            <code className="font-mono text-[13.5px] text-ink break-all">
+              {serviceAccount || (setupProblem ? "Unavailable" : "Loading…")}
+            </code>
             <button
+              disabled={!serviceAccount}
               onClick={() => {
                 navigator.clipboard.writeText(serviceAccount);
                 setCopiedSa(true);
@@ -142,6 +193,11 @@ export default function ConnectGcpPage() {
           <p className="mt-2 text-[13px] text-ink-3">
             You will use the above service account in the steps below.
           </p>
+          {setupProblem && (
+            <div className="mt-3 rounded-lg border border-caution/40 bg-caution-wash p-3 text-[13.5px] text-caution">
+              {setupProblem}
+            </div>
+          )}
         </div>
 
         {/* Prerequisite & steps */}
@@ -173,13 +229,25 @@ export default function ConnectGcpPage() {
             <li>On the right, click <strong>+ ADD PRINCIPAL</strong>.</li>
             <li>Under <strong>New principals</strong>, add your WhichCloud GCP service account.</li>
             <li>Attach the <strong>BigQuery Data Viewer</strong> role, and save the permission.</li>
+            <li>In <strong>IAM</strong> for the same project, grant the service account <strong>BigQuery Job User</strong>. Data Viewer lets it read the table; Job User lets it run the query that reads it. Without it, every query is refused.</li>
+            <li>
+              Add the label <code className="font-mono text-[12.5px] text-ink">{ownershipLabel || "…"}</code> with value{" "}
+              <code className="font-mono text-[12.5px] text-ink">reader</code> to the dataset (dataset details → Edit labels).
+              The service account is shared by every WhichCloud customer, so the label is what shows this dataset is yours
+              to connect. Only your dataset&apos;s admins can set it.
+            </li>
           </ol>
+          <p className="mt-3 text-[13.5px] text-ink-2">Or with the CLI:</p>
+          <pre className="mt-2 overflow-x-auto rounded-xl border border-line bg-canvas p-4 font-mono text-[12.5px] text-ink">{grantCmd}</pre>
+          <p className="mt-2 text-[13px] text-ink-3">
+            Queries run as BigQuery jobs in your project and appear on its bill. Each reads only the last six months of the export.
+          </p>
         </div>
 
         {/* Step 2 */}
         <div className="mt-8">
           <h3 className="text-[17px] font-semibold text-ink">
-            Step 2: Enable Active Resources for the Organization
+            Step 2 (optional): Find Idle Resources
           </h3>
           <ol className="mt-3 space-y-2 text-[14px] leading-relaxed text-ink-2 list-decimal list-inside">
             <li>Open the <strong>IAM Console</strong>.</li>
@@ -188,6 +256,10 @@ export default function ConnectGcpPage() {
             <li>Under <strong>Add principals</strong>, add the WhichCloud GCP service account displayed above.</li>
             <li>Under <strong>Assign roles</strong>, click Basic and select the <strong>Viewer</strong> role from the Roles list. Then click <strong>SAVE</strong>.</li>
           </ol>
+          <p className="mt-3 text-[13.5px] text-ink-2">
+            Costs work without this. With Viewer on a project, WhichCloud also finds unattached disks, unused static IPs and stopped VMs that still pay for storage there. Viewer reads configuration only. Per project:
+          </p>
+          <pre className="mt-2 overflow-x-auto rounded-xl border border-line bg-canvas p-4 font-mono text-[12.5px] text-ink">{viewerCmd}</pre>
         </div>
 
         {/* Add Project Info Button */}
