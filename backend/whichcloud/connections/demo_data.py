@@ -593,6 +593,28 @@ def demo_issues(provider: str) -> List[Dict[str, Any]]:
     return issues
 
 
+def month_labels(today: "date | None" = None) -> List[str]:
+    """Twelve `%b` labels: five months back, this month, then six ahead.
+
+    Pulled out of `demo_planning` and given an injectable `today` so it can
+    be tested in a month that is not the one the suite happens to run in.
+    The labels used to be the literals Jul..Dec for history and Jan..Jun for
+    the forecast, which read correctly only in December -- by March the
+    "last six months" would still have ended in December and half the
+    "forecast" would have been months already past. A test written against
+    the real clock could not have caught that in December either, which is
+    the reason this takes an argument.
+    """
+    from datetime import date as _date
+
+    current = today or _date.today()
+    base = current.year * 12 + current.month - 1
+    return [
+        f"{_date((base + offset) // 12, (base + offset) % 12 + 1, 1):%b}"
+        for offset in range(-5, 7)
+    ]
+
+
 def demo_planning(provider: str) -> Dict[str, Any]:
     """The `/api/finops/planning` payload: budget, 6 actual + 6 forecast.
 
@@ -607,18 +629,18 @@ def demo_planning(provider: str) -> Dict[str, Any]:
     resource_count = payload["account"]["resource_count"]
     budget = round(total * 1.2, -1) or 100.0
 
-    months = ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    labels = month_labels()
     history = [0.93, 0.97, 1.08, 1.03, 0.99, 1.0]
     monthly_data: List[Dict[str, Any]] = [
-        {"month": m, "spend": round(total * f, 2), "isForecast": False}
-        for m, f in zip(months, history)
+        {"month": label, "spend": round(total * factor, 2), "isForecast": False}
+        for label, factor in zip(labels[:6], history)
     ]
-    for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun"], start=1):
+    for i, label in enumerate(labels[6:], start=1):
         # Straight line from today's total to the projected total, so the
         # forecast is the savings plan rather than an invented downtrend.
         spend = round(total + (projected - total) * (i / 6), 2)
         monthly_data.append({
-            "month": m,
+            "month": label,
             "spend": spend,
             "isForecast": True,
             "low": round(spend * 0.92, 2),

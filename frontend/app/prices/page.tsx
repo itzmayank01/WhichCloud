@@ -19,9 +19,23 @@ export const metadata = {
  */
 export default async function PricesPage() {
   let rows: CatalogRow[] = DEFAULT_PRICE_TICKER_ROWS;
-  let fetchedAt = "2026-09-09T05:20:27.630370+00:00";
+  /* The date the FALLBACK rows were captured, and nothing else.
+     It used to be the initial value of a single `fetchedAt` that the live
+     response overwrote -- so when the catalog could not be reached, the
+     page announced "Last updated: 2026-09-09 UTC" as though it had asked
+     and been told. Kept separate now, and only ever rendered next to an
+     explicit notice that these are the baked-in rows. */
+  const FALLBACK_CAPTURED_AT = "2026-09-09T05:20:27.630370+00:00";
+  let fetchedAt = "";
   let total: number | undefined;
-  let failed = false;
+  /* Did the live request actually succeed?
+     This was `if (!rows.length) failed = true` -- and `rows` is seeded with
+     DEFAULT_PRICE_TICKER_ROWS above, which is never empty, so `failed` could
+     not become true and the whole branch below was dead. An unreachable
+     backend rendered twelve stale rows under "Every machine, and what it
+     costs" with no indication anything had gone wrong. Raising the timeout
+     made that rarer; it did not make it honest. */
+  let liveCatalog = false;
 
   try {
     /* TWENTY SECONDS, not two and a half.
@@ -59,12 +73,13 @@ export default async function PricesPage() {
     ]);
     if (response.rows.length) {
       rows = response.rows;
-      fetchedAt = rows[0]?.fetched_at ?? fetchedAt;
+      fetchedAt = rows[0]?.fetched_at ?? "";
       total = response.total;
+      liveCatalog = true;
     }
   } catch {
-    // If backend is waking, use default rows seamlessly
-    if (!rows.length) failed = true;
+    // Keep the baked-in rows so the page still shows something useful, but
+    // leave `liveCatalog` false so it says which rows these are.
   }
 
   return (
@@ -73,12 +88,19 @@ export default async function PricesPage() {
         <div className="font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
           Price index
         </div>
-        {fetchedAt && (
+        {liveCatalog && fetchedAt ? (
           <div
             data-testid="prices-last-updated"
             className="rounded-full border border-line bg-surface px-3 py-1 font-mono text-[12px] text-ink-2"
           >
             Last updated: {fetchedAt.slice(0, 10)} UTC ({freshness(fetchedAt)})
+          </div>
+        ) : (
+          <div
+            data-testid="prices-stale-notice"
+            className="rounded-full border border-caution/40 bg-caution-wash px-3 py-1 font-mono text-[12px] text-caution"
+          >
+            Offline sample · captured {FALLBACK_CAPTURED_AT.slice(0, 10)} UTC
           </div>
         )}
       </div>
@@ -91,36 +113,40 @@ export default async function PricesPage() {
         marked up. Search it, sort it, check any row against the provider.
       </p>
 
-      {failed ? (
-        <p className="mt-10 rounded-xl border border-dashed border-line-strong bg-canvas p-10 text-center font-mono text-[14px] font-medium text-ink-3">
-          The catalog is unreachable. Start Postgres and the API to browse
-          prices.
+      {!liveCatalog && (
+        <p className="mt-8 rounded-xl border border-caution/40 bg-caution-wash p-4 text-[14px] text-caution">
+          <strong className="font-semibold">
+            These are not the live prices.
+          </strong>{" "}
+          The catalog could not be reached, so this is a small sample baked
+          into the page when it was built — {rows.length} rows of the ~2,200
+          this region holds. Reload in a moment; the service may be waking up.
         </p>
-      ) : (
-        <>
-          <div className="mt-10">
-            <PriceTable rows={rows} total={total} region="Mumbai · ap-south-1 · centralindia · asia-south1" />
-          </div>
-
-          <div className="mt-6 space-y-1.5 font-mono text-[13px] font-medium text-ink-3">
-            {fetchedAt && <p>Fetched {freshness(fetchedAt)}.</p>}
-            <p>
-              On-demand Linux, no commitment. Spot and committed-use rates are
-              cheaper and are used by the engine where a workload allows them.
-            </p>
-            <p>
-              {/* "All" only when it IS all. The cap is 3,000 and this region
-                  holds 2,245, but another region could exceed it, and then
-                  this line would be a false claim rather than a stale one. */}
-              {total && rows.length >= total
-                ? `All ${total.toLocaleString()} machines priced in this region, 1 vCPU to ${Math.max(...rows.map((r) => r.vcpu ?? 0)).toLocaleString()}. Search, filter or sort above to find a size.`
-                : total
-                  ? `The ${rows.length.toLocaleString()} largest of ${total.toLocaleString()} machines priced in this region.`
-                  : `Showing ${rows.length.toLocaleString()} rows for this region.`}
-            </p>
-          </div>
-        </>
       )}
+
+      <div className="mt-10">
+        <PriceTable rows={rows} total={total} region="Mumbai · ap-south-1 · centralindia · asia-south1" />
+      </div>
+
+      <div className="mt-6 space-y-1.5 font-mono text-[13px] font-medium text-ink-3">
+        {liveCatalog && fetchedAt && <p>Fetched {freshness(fetchedAt)}.</p>}
+        <p>
+          On-demand Linux, no commitment. Spot and committed-use rates are
+          cheaper and are used by the engine where a workload allows them.
+        </p>
+        <p>
+          {/* "All" only when it IS all. The cap is 3,000 and this region
+              holds 2,245, but another region could exceed it, and then
+              this line would be a false claim rather than a stale one. */}
+          {!liveCatalog
+            ? `Showing ${rows.length.toLocaleString()} offline sample rows.`
+            : total && rows.length >= total
+              ? `All ${total.toLocaleString()} machines priced in this region, 1 vCPU to ${Math.max(...rows.map((r) => r.vcpu ?? 0)).toLocaleString()}. Search, filter or sort above to find a size.`
+              : total
+                ? `The ${rows.length.toLocaleString()} largest of ${total.toLocaleString()} machines priced in this region.`
+                : `Showing ${rows.length.toLocaleString()} rows for this region.`}
+        </p>
+      </div>
     </div>
   );
 }

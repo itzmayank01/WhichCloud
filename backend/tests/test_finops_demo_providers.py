@@ -19,6 +19,8 @@ view too.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -63,18 +65,26 @@ def test_demo_needs_no_sign_in(client, route):
 # ── and the 501 for a real account is untouched ──────────────────────────
 
 
-@pytest.mark.parametrize("provider", ["azure", "gcp", "github"])
 @pytest.mark.parametrize("route", ["live", "resources", "issues", "planning", "reports"])
-def test_a_real_account_still_refuses_non_aws(client, provider, route):
-    """The honesty rule only ever applied to a connected account.
-
-    `account_id` here is a plausible real one, so this must still refuse
-    rather than quietly serving the demo dataset as if it were the caller's
-    own bill -- which would be the exact failure the 501 exists to prevent.
-    """
-    res = client.get(f"/api/finops/{route}?provider={provider}&account_id=123456789012")
+def test_github_has_no_bill_to_read(client, route):
+    """GitHub is a Terraform scanner, not a billing source: still 501."""
+    res = client.get(f"/api/finops/{route}?provider=github&account_id=123456789012")
     assert res.status_code == 501
     assert "not implemented" in res.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("provider", ["azure", "gcp"])
+@pytest.mark.parametrize("route", ["live", "resources", "issues", "planning", "reports"])
+def test_a_real_azure_or_gcp_account_needs_the_callers_own_connection(client, provider, route):
+    """Azure and GCP are read for real now, so the rule is AWS's rule.
+
+    A plausible real `account_id` with no sign-in must be refused -- and
+    must never fall through to the demo dataset, which would present sample
+    figures as the caller's own bill.
+    """
+    res = client.get(f"/api/finops/{route}?provider={provider}&account_id=123456789012")
+    assert res.status_code == 401
+    assert "sample" not in res.text.lower()
 
 
 def test_demo_is_matched_case_and_space_insensitively(client):
@@ -375,3 +385,49 @@ def test_a_real_account_id_still_reaches_the_credential_lookup(client, _signed_i
             },
         )
     assert _signed_in == ["demo-tester"]
+
+
+# ── the chart's own x-axis has to move ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "today,expected_first,expected_current,expected_last",
+    [
+        # The case the literals got right by accident, and the ones they did
+        # not. In March the old labels still ended history at December and
+        # put Jan/Feb/Mar -- already past -- in the FORECAST.
+        (date(2026, 12, 8), "Jul", "Dec", "Jun"),
+        (date(2027, 3, 1), "Oct", "Mar", "Sep"),
+        (date(2027, 1, 31), "Aug", "Jan", "Jul"),
+        (date(2027, 6, 15), "Jan", "Jun", "Dec"),
+    ],
+)
+def test_month_labels_follow_the_calendar(today, expected_first, expected_current, expected_last):
+    """Six months back through this one, then six ahead.
+
+    Written against an injected date on purpose: the suite running in
+    December would pass against the hardcoded Jul..Dec / Jan..Jun labels
+    this replaced, so a test on the real clock would prove nothing.
+    """
+    labels = demo_data.month_labels(today)
+    assert len(labels) == 12
+    assert labels[0] == expected_first
+    assert labels[5] == expected_current, "history must end on the current month"
+    assert labels[6] != expected_current, "the forecast must start next month"
+    assert labels[-1] == expected_last
+
+
+def test_month_labels_never_repeat_across_the_year_boundary():
+    labels = demo_data.month_labels(date(2026, 11, 20))
+    assert len(set(labels)) == 12
+
+
+@pytest.mark.parametrize("provider", DERIVED)
+def test_planning_uses_those_labels(provider):
+    planning = demo_data.demo_planning(provider)
+    history = [p for p in planning["monthly_data"] if not p["isForecast"]]
+    forecast = [p for p in planning["monthly_data"] if p["isForecast"]]
+    assert len(history) == 6 and len(forecast) == 6
+    expected = demo_data.month_labels()
+    assert [p["month"] for p in history] == expected[:6]
+    assert [p["month"] for p in forecast] == expected[6:]

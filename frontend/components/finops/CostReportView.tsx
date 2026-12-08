@@ -627,11 +627,18 @@ export function CostReportView({
           const isCumulative = dateBin.toLowerCase() === "cumulative";
           const numPoints = data.series.length;
 
-          // Maximum value for chart Y-axis scaled dynamically to the account
+          /* Maximum value for chart Y-axis, scaled to the account.
+
+             The third term was `provider === "aws" ? 30.0 : 1000.0` -- a
+             FLOOR on the axis, so any non-AWS account spending under
+             $1,000/mo was plotted against a 1,000 scale and its whole
+             series rendered as a flat sliver along the bottom. The floor
+             only exists to stop a degenerate axis when there is nothing to
+             plot yet, which has nothing to do with which cloud it is. */
           const rawMax = Math.max(
             ...data.series.map((s) => (isCumulative ? (s.cumulative ?? s.total) : s.total)),
             budgetTarget,
-            provider === "aws" ? 30.0 : 1000.0
+            0.01, // never zero: `val / maxVal` below must stay finite
           );
           const maxVal = metricAxis === "count"
             ? 250

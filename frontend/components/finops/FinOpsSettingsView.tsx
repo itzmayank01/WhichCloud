@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
 import { api } from "@/lib/api";
-import { CURRENCIES, CurrencyCode } from "@/lib/currency";
+import { CURRENCIES, CurrencyCode, RATES_AS_OF } from "@/lib/currency";
 
 interface FinOpsSettingsViewProps {
   provider: string;
@@ -73,6 +73,15 @@ export function FinOpsSettingsView({
           </h3>
           <p className="mt-0.5 text-[13px] text-ink-3">
             Choose your preferred currency for cost charts, topology estimates, and recommendations.
+          </p>
+          {/* The rates below are fixed, not fetched. Said plainly here --
+              where the choice is actually made -- because every non-USD
+              figure in the product is a conversion at them, and they were
+              presented to the cent with nothing marking them approximate. */}
+          <p className="mt-2 text-[12px] text-ink-3">
+            Cloud providers bill in USD. Anything other than USD is converted
+            at an indicative rate set in {RATES_AS_OF}, not a live one, so
+            treat converted figures as approximate.
           </p>
         </div>
 

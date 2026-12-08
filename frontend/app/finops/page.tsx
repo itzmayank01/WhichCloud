@@ -13,7 +13,13 @@ import { FinOpsResourcesView } from "@/components/finops/FinOpsResourcesView";
 import { FinOpsPlanningView } from "@/components/finops/FinOpsPlanningView";
 import { FinOpsSettingsView } from "@/components/finops/FinOpsSettingsView";
 import { TerraformLogo } from "@/components/Logo";
-import { CurrencyCode, formatCurrency } from "@/lib/currency";
+import {
+  CURRENCIES,
+  CurrencyCode,
+  RATES_AS_OF,
+  conversionNote,
+  formatCurrency,
+} from "@/lib/currency";
 import { getStoredAccount, setStoredAccount, clearStoredAccount, CloudProviderId } from "@/lib/connectedAccount";
 
 /** Shared shell for the four KPI cards above the topology graph: the
@@ -536,6 +542,21 @@ function FinOpsContent() {
                 </button>
               ))}
             </div>
+
+            {/* Every non-USD figure on this page is a conversion at a fixed
+                rate. Said once, here, rather than marking all ~60 of them. */}
+            {conversionNote(currency) && (
+              <span
+                className="inline-flex max-w-[280px] items-center gap-1.5 rounded-xl border border-line bg-sunk px-2.5 py-1.5 text-[11.5px] text-ink-3"
+                title={conversionNote(currency) ?? undefined}
+              >
+                <Icon icon="mdi:information-outline" className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  Approx, at {CURRENCIES[currency].symbol}
+                  {CURRENCIES[currency].rate}/$1 ({RATES_AS_OF})
+                </span>
+              </span>
+            )}
 
             {/* Live Updates Telemetry Badge */}
             <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-[12px] font-semibold text-emerald-500 shadow-2xs">

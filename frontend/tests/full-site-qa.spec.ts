@@ -1,5 +1,4 @@
 import { test, expect } from "@playwright/test";
-import { execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -229,39 +228,56 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await page.getByRole("button", { name: /^aws$/i }).click();
     await expect(page.locator("main")).toContainText("ap-south-1", { timeout: 25_000 });
 
-    // Download ZIP and inspect + syntax validation
-    const [download] = await Promise.all([
-      page.waitForEvent("download"),
-      page.getByRole("button", { name: /Download ZIP/i }).click(),
-    ]);
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "whichcloud-zip-"));
-    const zipPath = path.join(tmpDir, "export.zip");
-    await download.saveAs(zipPath);
-    execSync(`unzip -o "${zipPath}" -d "${tmpDir}/extracted"`, { stdio: "pipe" });
-    const extractedFiles = fs.readdirSync(path.join(tmpDir, "extracted")).filter((f) => f.endsWith(".tf"));
-    expect(extractedFiles).toContain("main.tf");
-    const extractedMain = fs.readFileSync(path.join(tmpDir, "extracted", "main.tf"), "utf8");
-    expect(extractedMain.length).toBeGreaterThan(100);
-    expect(extractedMain).toContain("ap-south-1");
+    /* Download ZIP is Pro, and this run is signed out.
+       This used to `waitForEvent("download")` and assert a ZIP came back,
+       which contradicts the product: the full multi-module export requires
+       the `terraform_zip` entitlement and `/describe/export.tf` answers 401
+       to an anonymous caller. The test sat for its full 45s timeout waiting
+       for a download that must never arrive -- and had it ever arrived,
+       that would have been the paywall bypass, not a pass.
 
-    // Validate EVERY extracted .tf file from the downloaded ZIP via HCL2 parser (/describe/terraform/validate)
+       So assert the refusal instead. This is now a guard on the gate: if
+       the export ever starts handing anonymous visitors the complete
+       project again, no download appears here but the card does not either,
+       and this fails. */
+    const downloadWatch = page
+      .waitForEvent("download", { timeout: 6_000 })
+      .then(() => "downloaded" as const)
+      .catch(() => "refused" as const);
+    await page.getByRole("button", { name: /Download ZIP/i }).click();
+    expect(
+      await downloadWatch,
+      "an anonymous visitor must not receive the Pro Terraform export",
+    ).toBe("refused");
+    /* And the refusal has to be SAID. The handler's own failure mode was a
+       silent one: before it grew these branches it called alert(), which
+       Playwright auto-dismisses, so a broken download looked identical to
+       a working one. Anonymous means a 401, which renders the role="alert"
+       strip; a signed-in free plan renders AllowanceNotice (role="status")
+       instead, so accept either rather than binding this to the session.
+       Matching on the role and the sentence, not /pro/i -- "provider" and
+       "project" are all over this page and would match anything. */
+    const refusal = page
+      .getByRole("alert")
+      .filter({ hasText: /Sign in to download the full Terraform project/i })
+      .or(page.getByRole("status").filter({ hasText: /Terraform|plan|upgrade/i }));
+    await expect(
+      refusal.first(),
+      "the refusal has to be shown in the page, not swallowed",
+    ).toBeVisible({ timeout: 10_000 });
+
+    /* The generated HCL still has to be valid HCL, which is what the ZIP
+       check was really for. Validate what an anonymous visitor CAN see --
+       the main.tf already in the editor -- through the same parser. */
     const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8010";
-    for (const tfFile of extractedFiles) {
-      const code = fs.readFileSync(path.join(tmpDir, "extracted", tfFile), "utf8");
-      const valRes = await request.post(`${apiBase}/describe/terraform/validate`, {
-        data: { code },
-      });
-      expect(valRes.status(), `HCL validation HTTP status for ${tfFile}`).toBe(200);
-      const valJson = await valRes.json();
-      expect(valJson.valid, `HCL validation for ${tfFile}: ${JSON.stringify(valJson)}`).toBe(true);
-    }
-
-    // Also run terraform fmt if terraform CLI is installed on the runner
-    const tfBin = execSync("which terraform || true").toString().trim();
-    if (tfBin) {
-      execSync(`"${tfBin}" fmt -check=false -write=false "${tmpDir}/extracted"`, { stdio: "pipe" });
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const editorCode = await tfEditor.inputValue();
+    expect(editorCode.length).toBeGreaterThan(100);
+    const valRes = await request.post(`${apiBase}/describe/terraform/validate`, {
+      data: { code: editorCode },
+    });
+    expect(valRes.status(), "HCL validation HTTP status for main.tf").toBe(200);
+    const valJson = await valRes.json();
+    expect(valJson.valid, `HCL validation for main.tf: ${JSON.stringify(valJson)}`).toBe(true);
 
     // Mobile 390px layout check on /terraform
     await page.setViewportSize({ width: 390, height: 844 });
