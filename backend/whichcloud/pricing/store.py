@@ -857,12 +857,19 @@ def save_connection(
     config: dict,
     status: str = "active",
     dsn: str | None = None,
+    secret: bytes | None = None,
 ) -> dict:
     """Record (or replace) this owner's connection to one provider.
 
     `config` holds the role ARN and external id -- the things needed to assume
     the role later. It must never hold a long-lived secret: the AWS flow is
     AssumeRole precisely so that nothing worth stealing is stored.
+
+    `secret` is Fernet ciphertext from `whichcloud.secrets.seal`, and only
+    Azure has one (its service principal's client secret). It goes in its
+    own column and is never selected back by the readers below -- only by
+    `get_connection_secret` -- so dumping a connection for debugging cannot
+    print it, even encrypted.
     """
     with connect(dsn) as conn:
         # When an active connection is saved, remove any older pending placeholder
@@ -879,20 +886,42 @@ def save_connection(
         row = conn.execute(
             """
             INSERT INTO cloud_connections
-                (owner, provider, display_name, account_id, config, status)
-            VALUES (%s, %s, %s, %s, %s, %s)
+                (owner, provider, display_name, account_id, config, status, secret)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (owner, provider, account_id) DO UPDATE SET
                 display_name = EXCLUDED.display_name,
                 account_id   = EXCLUDED.account_id,
                 config       = EXCLUDED.config,
                 status       = EXCLUDED.status,
+                secret       = EXCLUDED.secret,
                 created_at   = NOW(),
                 last_error   = ''
             RETURNING id, owner, provider, display_name, account_id, config, status
             """,
-            (owner, provider, display_name, account_id, json.dumps(config), status),
+            (owner, provider, display_name, account_id, json.dumps(config), status, secret),
         ).fetchone()
     return dict(row)
+
+
+def get_connection_secret(owner: str, provider: str, dsn: str | None = None) -> bytes | None:
+    """The ciphertext for this owner's active connection, or None.
+
+    Separate from `get_connection` on purpose: the secret is read only at
+    the moment it is about to be exchanged for a token.
+    """
+    with connect(dsn) as conn:
+        row = conn.execute(
+            """
+            SELECT secret FROM cloud_connections
+            WHERE owner = %s AND provider = %s AND status = 'active'
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (owner, provider),
+        ).fetchone()
+    if not row or row["secret"] is None:
+        return None
+    return bytes(row["secret"])
 
 
 def get_connection(owner: str, provider: str, dsn: str | None = None) -> dict | None:

@@ -15,7 +15,21 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
+
+from .finops_payload import (
+    BASIS_LIST_PRICE,
+    Account,
+    Finding,
+    Resource,
+    issues_payload,
+    live_payload,
+    planning_payload,
+    resources_payload,
+    summarize,
+)
+from .models import BillingFact
 
 logger = logging.getLogger("whichcloud.aws_live")
 
@@ -92,56 +106,37 @@ def _boto3_config():
     return Config(connect_timeout=4, read_timeout=8, retries={"max_attempts": 1})
 
 
-def _fetch_live_ce_spend(session) -> tuple[float, List[Dict[str, Any]], float]:
-    """Query AWS Cost Explorer for current month-to-date and previous month spend grouped by service."""
-    from datetime import date, timedelta
+#: Months of daily Cost Explorer history the planning chart reads.
+HISTORY_MONTHS = 6
+
+
+def _fetch_facts(session, today: date) -> tuple[List[BillingFact], str]:
+    """Six months of daily cost by service and region, off Cost Explorer.
+
+    Replaces two MONTHLY queries that gave a month-to-date total and a
+    previous-month total and nothing else -- so the planning chart had no
+    history to draw, and drew constants instead. Returns the error text
+    rather than raising: a role without `ce:GetCostAndUsage` can still
+    show its inventory, and the page says what is missing.
+    """
+    from whichcloud.connections.aws import fetch_with_client
+
+    start = (today.replace(day=1) - timedelta(days=31 * (HISTORY_MONTHS - 1))).replace(day=1)
     try:
-        ce = session.client("ce", region_name="us-east-1", config=_boto3_config())
-        today = date.today()
-        start = today.replace(day=1)
-        end = today + timedelta(days=1)
-        resp = ce.get_cost_and_usage(
-            TimePeriod={"Start": start.isoformat(), "End": end.isoformat()},
-            Granularity="MONTHLY",
-            Metrics=["UnblendedCost"],
-            GroupBy=[{"Type": "DIMENSION", "Key": "SERVICE"}],
-        )
-        total = 0.0
-        services: List[Dict[str, Any]] = []
-        for period in resp.get("ResultsByTime", []):
-            for group in period.get("Groups", []):
-                service_name = group.get("Keys", ["Unknown"])[0]
-                amount = float(group.get("Metrics", {}).get("UnblendedCost", {}).get("Amount", "0") or 0)
-                if amount > 0.001:
-                    services.append({"name": service_name, "monthly_usd": round(amount, 2)})
-                    total += amount
-        services.sort(key=lambda s: s["monthly_usd"], reverse=True)
-
-        # Also check last 30 days so early-in-month accounts still show real spend context
-        prev_total = 0.0
-        try:
-            prev_end = start
-            prev_start = (start - timedelta(days=1)).replace(day=1)
-            prev_resp = ce.get_cost_and_usage(
-                TimePeriod={"Start": prev_start.isoformat(), "End": prev_end.isoformat()},
-                Granularity="MONTHLY",
-                Metrics=["UnblendedCost"],
-            )
-            for period in prev_resp.get("ResultsByTime", []):
-                prev_total += float(period.get("Total", {}).get("UnblendedCost", {}).get("Amount", "0") or 0)
-        except Exception:
-            prev_total = 0.0
-
-        return round(total, 2), services, round(prev_total, 2)
+        client = session.client("ce", region_name="us-east-1", config=_boto3_config())
+        return list(fetch_with_client(client, start, today + timedelta(days=1))), ""
     except Exception as exc:
-        logger.warning("Could not read live Cost Explorer spend: %s", exc)
-        return 0.0, [], 0.0
+        logger.warning("Could not read Cost Explorer: %s", exc)
+        return [], str(exc)
 
 
 # Per-account in-memory cache keyed by (account_id, role_arn) so one user can NEVER
 # receive another user's cached AWS telemetry.
 _ACCOUNT_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
-_CACHE_TTL_SECONDS = 45.0  # cache per account for 45s, or refreshed on explicit sync
+#: Cost Explorer bills $0.01 per request to the CUSTOMER, and the FinOps
+#: page reads four routes off one scan. Five minutes keeps a visit to one
+#: scan; `sync=true` (the Refresh button) skips it.
+_CACHE_TTL_SECONDS = 300.0
 
 
 def _cache_key() -> str:
@@ -194,8 +189,12 @@ def _safe_sdk(fn, label: str, default: Any):
         return default
 
 
-def scan_live_aws_account() -> Dict[str, Any]:
+def _scan() -> Dict[str, Any]:
     """Scans THIS caller's connected AWS account in parallel via in-process boto3 SDK.
+
+    Returns every FinOps view at once -- live, resources, issues, planning --
+    built from one inventory and one Cost Explorer read, so the four tabs
+    cannot disagree with each other.
 
     Uses boto3 directly instead of spawning 14 aws-cli subprocesses, keeping
     latency around 1-2s and memory flat on constrained containers while strictly
@@ -312,7 +311,7 @@ def scan_live_aws_account() -> Dict[str, Any]:
         futures["identity"] = pool.submit(
             _safe_sdk, lambda: session.client("sts", config=cfg).get_caller_identity(), "sts:get_caller_identity", {}
         )
-        futures["ce"] = pool.submit(_fetch_live_ce_spend, session)
+        futures["ce"] = pool.submit(_fetch_facts, session, date.today())
         futures["s3"] = pool.submit(
             _safe_sdk, lambda: session.client("s3", config=cfg).list_buckets(), "s3:list_buckets", {}
         )
@@ -341,7 +340,7 @@ def scan_live_aws_account() -> Dict[str, Any]:
     account_id = identity.get("Account") or known_account_id or "unknown"
     iam_user = identity.get("Arn") or known_role_arn or "WhichCloudCostRole"
 
-    ce_total, ce_services, ce_prev_total = futures["ce"].result()
+    facts, ce_error = futures["ce"].result()
     s3_data = futures["s3"].result() or {}
     s3_buckets = [b.get("Name") for b in s3_data.get("Buckets", []) if b.get("Name")]
 
@@ -349,7 +348,8 @@ def scan_live_aws_account() -> Dict[str, Any]:
     ecs_cluster_arns = ecs_data.get("clusterArns", [])
 
     lambda_data = futures["lambda"].result() or {}
-    lambdas = [f.get("FunctionName") for f in lambda_data.get("Functions", []) if f.get("FunctionName")]
+    lambda_functions = [f for f in lambda_data.get("Functions", []) if f.get("FunctionName")]
+    lambdas = [f["FunctionName"] for f in lambda_functions]
 
     dynamo_data = futures["dynamo"].result() or {}
     dynamo_tables = dynamo_data.get("TableNames", [])
@@ -367,550 +367,279 @@ def scan_live_aws_account() -> Dict[str, Any]:
         raw_vpcs.extend(rd.get("vpcs", []))
         raw_rds.extend(rd.get("rds", []))
 
-    # Total live resource count (resources discovered, or Cost Explorer active services if CE-only role)
-    discovered_resources = (
-        len(s3_buckets)
-        + len(raw_instances)
-        + len(raw_volumes)
-        + len(raw_rds)
-        + len(ecs_cluster_arns)
-        + len(lambdas)
-        + len(dynamo_tables)
-        + len(raw_vpcs)
-        + len(raw_eips)
-    )
-    total_resources = discovered_resources if discovered_resources > 0 else len(ce_services)
-
-    # Cost calculations based on real Cost Explorer spend & discovered resources
-    ebs_monthly = round(sum(v["size"] * 0.10 for v in raw_volumes), 2)
-    ec2_monthly = round(sum(8.50 for i in raw_instances if i["state"] == "running"), 2)
-    eip_monthly = round(sum(3.65 for e in raw_eips if not e["associated"]), 2)
-    s3_monthly = round(len(s3_buckets) * 0.20, 2)
-    rds_monthly = round(len(raw_rds) * 18.00, 2)
-    ecs_monthly = round(len(ecs_cluster_arns) * 9.45, 2)
-    dynamo_monthly = round(len(dynamo_tables) * 0.25, 2)
-
-    if ce_total > 0:
-        total_monthly_usd = ce_total
-        prev_monthly_usd = ce_prev_total if ce_prev_total > 0 else round(total_monthly_usd, 2)
-    else:
-        total_monthly_usd = round(
-            ebs_monthly + ec2_monthly + eip_monthly + s3_monthly + rds_monthly + ecs_monthly + dynamo_monthly,
-            2,
-        )
-        prev_monthly_usd = ce_prev_total if ce_prev_total > 0 else total_monthly_usd
-
-    stopped_instances = [i for i in raw_instances if i["state"] == "stopped"]
-    stopped_ids = {i["id"] for i in stopped_instances}
-    idle_ebs_monthly = round(
-        sum(
-            v["size"] * 0.10
-            for v in raw_volumes
-            if v.get("state") == "available" or (v.get("attached_to") in stopped_ids)
-        ),
-        2,
-    )
-    realizable_waste = round(idle_ebs_monthly + eip_monthly, 2)
-
-    primary_reg = (
-        raw_instances[0]["region"]
-        if raw_instances
-        else (raw_rds[0]["region"] if raw_rds else (raw_vpcs[0]["region"] if raw_vpcs else preferred_region))
-    )
-
-    # Construct authentic architecture topology nodes — ONLY resources/services that exist in THIS account
-    nodes: List[Dict[str, Any]] = []
-
-    non_default_vpcs = [v for v in raw_vpcs if not v["is_default"]]
-    default_vpcs = [v for v in raw_vpcs if v["is_default"]]
-    if non_default_vpcs:
-        v = non_default_vpcs[0]
-        nodes.append({
-            "id": "vpc-prod",
-            "kind": "network",
-            "label": f"VPC ({v['id']} • {v.get('region', primary_reg)})",
-            "monthly_usd": 0.0,
-            "share": 0.0,
-            "utilization": "Active",
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-    if default_vpcs:
-        v = default_vpcs[0]
-        nodes.append({
-            "id": "vpc-default",
-            "kind": "network",
-            "label": f"Default VPC ({v['id']} • {v.get('region', primary_reg)})",
-            "monthly_usd": 0.0,
-            "share": 0.0,
-            "utilization": "Default",
-            "waste_usd": 0.0,
-            "status": "warning",
-            "alert": "Default VPC active with default security group",
-        })
-
-    if raw_instances:
-        nodes.append({
-            "id": "ec2-fleet",
-            "kind": "compute",
-            "label": f"EC2 Fleet ({len(raw_instances)} Nodes: {', '.join(i['name'] for i in raw_instances[:3])} • {primary_reg})",
-            "monthly_usd": round(ec2_monthly + ebs_monthly, 2),
-            "share": round((ec2_monthly + ebs_monthly) / max(1.0, total_monthly_usd), 3),
-            "utilization": "0% (Stopped)" if all(i["state"] == "stopped" for i in raw_instances) else "Active",
-            "waste_usd": idle_ebs_monthly,
-            "status": "action_needed" if idle_ebs_monthly > 0 else "healthy",
-            **(
-                {
-                    "alert": f"{len(stopped_instances)} stopped EC2 instance(s) still billing ${idle_ebs_monthly:.2f}/mo for attached EBS storage"
-                }
-                if idle_ebs_monthly > 0
-                else {}
-            ),
-        })
-    if ecs_cluster_arns:
-        cluster_name = ecs_cluster_arns[0].rsplit("/", 1)[-1]
-        nodes.append({
-            "id": "ecs-fleet",
-            "kind": "compute",
-            "label": f"Amazon ECS ({len(ecs_cluster_arns)}: {cluster_name})",
-            "monthly_usd": ecs_monthly,
-            "share": round(ecs_monthly / max(1.0, total_monthly_usd), 3),
-            "utilization": "Active",
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-    if lambdas:
-        nodes.append({
-            "id": "lambda-functions",
-            "kind": "compute",
-            "label": f"AWS Lambda ({len(lambdas)}: {', '.join(lambdas[:2])})",
-            "monthly_usd": 0.0,
-            "share": 0.0,
-            "utilization": "On-Demand",
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-    if raw_rds:
-        nodes.append({
-            "id": "rds-fleet",
-            "kind": "database",
-            "label": f"Amazon RDS ({len(raw_rds)}: {', '.join(d['id'] for d in raw_rds[:2])})",
-            "monthly_usd": rds_monthly,
-            "share": round(rds_monthly / max(1.0, total_monthly_usd), 3),
-            "utilization": raw_rds[0].get("status", "available"),
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-    if raw_volumes:
-        nodes.append({
-            "id": "ebs-volumes",
-            "kind": "storage",
-            "label": f"Amazon EBS ({len(raw_volumes)}x Volumes • {sum(v['size'] for v in raw_volumes)} GB)",
-            "monthly_usd": ebs_monthly,
-            "share": round(ebs_monthly / max(1.0, total_monthly_usd), 3),
-            "utilization": "Provisioned",
-            "waste_usd": idle_ebs_monthly,
-            "status": "action_needed" if idle_ebs_monthly > 0 else "healthy",
-            **(
-                {"alert": f"Unattached or stopped-instance EBS volumes billing ${idle_ebs_monthly:.2f}/mo"}
-                if idle_ebs_monthly > 0
-                else {}
-            ),
-        })
-    if s3_buckets:
-        nodes.append({
-            "id": "s3-fleet",
-            "kind": "storage",
-            "label": f"Amazon S3 ({len(s3_buckets)} Buckets: {', '.join(s3_buckets[:3])}{', ...' if len(s3_buckets) > 3 else ''})",
-            "monthly_usd": s3_monthly,
-            "share": round(s3_monthly / max(1.0, total_monthly_usd), 3),
-            "utilization": "Active",
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-    if dynamo_tables:
-        nodes.append({
-            "id": "dynamo-tables",
-            "kind": "database",
-            "label": f"Amazon DynamoDB ({', '.join(dynamo_tables[:2])})",
-            "monthly_usd": dynamo_monthly,
-            "share": round(dynamo_monthly / max(1.0, total_monthly_usd), 3),
-            "utilization": "Active",
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-
-    # Always surface real AWS Cost Explorer services when no resource-level compute/storage/database
-    # nodes were discovered (e.g., Cost-Explorer-only IAM role or serverless/managed services).
-    if not any(n.get("kind") in ("compute", "storage", "database") for n in nodes) and ce_services:
-        for idx, svc in enumerate(ce_services[:8]):
-            s_name = svc["name"]
-            s_cost = svc["monthly_usd"]
-            s_share = round(s_cost / max(0.01, total_monthly_usd), 3)
-            kind = "compute"
-            if any(k in s_name.lower() for k in ["s3", "storage", "ebs", "glacier", "efs", "backup"]):
-                kind = "storage"
-            elif any(k in s_name.lower() for k in ["rds", "dynamo", "database", "aurora", "elasticache", "redshift"]):
-                kind = "database"
-            elif any(k in s_name.lower() for k in ["network", "vpc", "route", "gateway", "cloudfront", "elb"]):
-                kind = "network"
-            elif any(k in s_name.lower() for k in ["watch", "trail", "monitor", "guardduty", "kms"]):
-                kind = "monitoring"
-            nodes.append({
-                "id": f"ce-svc-{idx}",
-                "kind": kind,
-                "label": s_name,
-                "monthly_usd": s_cost,
-                "share": s_share,
-                "utilization": "Live Cost Explorer",
-                "waste_usd": 0.0,
-                "status": "healthy",
-            })
-
-    # Brand new / zero-spend account: show one honest connected status node instead of empty state
-    if not nodes:
-        nodes.append({
-            "id": "aws-account-connected",
-            "kind": "monitoring",
-            "label": f"AWS Account {account_id} (Connected • No billable spend detected yet)",
-            "monthly_usd": 0.0,
-            "share": 0.0,
-            "utilization": "Connected",
-            "waste_usd": 0.0,
-            "status": "healthy",
-        })
-
-    # Authentic, account-specific optimization techniques (never hardcoded to another user's resources)
-    techniques: List[Dict[str, Any]] = []
-    if stopped_instances and idle_ebs_monthly > 0:
-        techniques.append({
-            "id": "aws-detach-ebs",
-            "name": f"Clean Up Stopped EC2 Fleet ({', '.join(i['name'] for i in stopped_instances[:3])})",
-            "category": "Storage & Compute Optimization",
-            "monthly_saving": idle_ebs_monthly,
-            "confidence": "High",
-            "description": f"{len(stopped_instances)} stopped EC2 instance(s) in {primary_reg} still accrue ${idle_ebs_monthly:.2f}/mo in attached EBS volume charges.",
-            "terraform_diff": f"# Terminate stopped instances to stop attached EBS storage charges:\n# aws ec2 terminate-instances --instance-ids {' '.join(i['id'] for i in stopped_instances)} --region {primary_reg}",
-        })
-    unassociated_eips = [e for e in raw_eips if not e["associated"]]
-    if unassociated_eips:
-        techniques.append({
-            "id": "aws-release-eip",
-            "name": f"Release {len(unassociated_eips)} Unassociated Elastic IP(s)",
-            "category": "Networking",
-            "monthly_saving": eip_monthly,
-            "confidence": "High",
-            "description": f"{len(unassociated_eips)} Elastic IP address(es) are not attached to a running instance and accrue hourly idle charges (${eip_monthly:.2f}/mo).",
-            "terraform_diff": "\n".join(
-                f"# aws ec2 release-address --allocation-id {e['id']} --region {e['region']}"
-                for e in unassociated_eips
-            ),
-        })
-    if s3_buckets:
-        sample_buckets = ", ".join(s3_buckets[:3]) + (", ..." if len(s3_buckets) > 3 else "")
-        techniques.append({
-            "id": "aws-s3-lifecycle",
-            "name": "Enable S3 Intelligent-Tiering & Lifecycle Rules",
-            "category": "Tiering",
-            "monthly_saving": round(min(s3_monthly * 0.35, max(0.20, s3_monthly * 0.25)), 2),
-            "confidence": "Medium",
-            "description": f"Configure lifecycle transitions across your {len(s3_buckets)} S3 bucket(s) ({sample_buckets}) to move infrequently accessed objects to Intelligent-Tiering.",
-            "terraform_diff": """resource "aws_s3_bucket_lifecycle_configuration" "intelligent_tiering" {
-+  rule {
-+    id     = "auto-intelligent-tiering"
-+    status = "Enabled"
-+    transition {
-+      days          = 30
-+      storage_class = "INTELLIGENT_TIERING"
-+    }
-+  }
-+}""",
-        })
-
-    savings_pct = (
-        round((realizable_waste / total_monthly_usd) * 100, 1)
-        if total_monthly_usd > 0
-        else 0.0
-    )
-    efficiency_score = max(55, min(98, round(100 - savings_pct)))
-    health_grade = "A" if efficiency_score >= 90 else ("A-" if efficiency_score >= 82 else ("B+" if efficiency_score >= 72 else "B"))
-
-    result = {
-        "account": {
-            "id": account_id,
-            "name": f"AWS Account ({account_id})",
-            "provider": "aws",
-            "cloud_label": "AWS Cloud",
-            "cloud_logo": "logos:aws",
-            "region": primary_reg,
-            "synced_at": "Live Telemetry Active",
-            "status": "connected",
-            "resource_count": total_resources,
-            "iam_user": iam_user,
-        },
-        "summary": {
-            "total_monthly_usd": total_monthly_usd,
-            "previous_monthly_usd": prev_monthly_usd,
-            "projected_monthly_usd": round(max(0.0, total_monthly_usd - realizable_waste), 2),
-            "realizable_savings_usd": realizable_waste,
-            "savings_percentage": savings_pct,
-            "health_grade": health_grade,
-            "efficiency_score": efficiency_score,
-        },
-        "nodes": nodes,
-        "techniques": techniques,
-        "ce_services": ce_services,
-        "raw": {
-            "s3_buckets": s3_buckets,
-            "instances": raw_instances,
-            "volumes": raw_volumes,
-            "eips": raw_eips,
-            "vpcs": raw_vpcs,
-            "rds": raw_rds,
-            "lambdas": lambdas,
-            "dynamo_tables": dynamo_tables,
-            "ecs_clusters": ecs_cluster_arns,
-        },
+    raw = {
+        "s3_buckets": s3_buckets,
+        "instances": raw_instances,
+        "volumes": raw_volumes,
+        "eips": raw_eips,
+        "vpcs": raw_vpcs,
+        "rds": raw_rds,
+        "lambdas": lambdas,
+        "dynamo_tables": dynamo_tables,
+        "ecs_clusters": ecs_cluster_arns,
     }
 
+    resources = _resources(raw, lambda_functions, preferred_region, account_id)
+    findings = _findings(raw)
+    spend = summarize(facts)
+
+    region_counts: Dict[str, int] = {}
+    for r in resources:
+        if r.region and r.region != "global":
+            region_counts[r.region] = region_counts.get(r.region, 0) + 1
+    primary_reg = max(region_counts, key=region_counts.get) if region_counts else preferred_region
+
+    account = Account(
+        id=account_id,
+        name=f"AWS Account ({account_id})",
+        provider="aws",
+        cloud_label="AWS Cloud",
+        cloud_logo="logos:aws",
+        region=primary_reg,
+        identity=iam_user,
+    )
+    synced = f"Cost Explorer, as of {spend.latest_day:%b %d}" if spend.latest_day else "Cost Explorer"
+    live = live_payload(account, spend, resources, findings, synced_at=synced)
+    # The resource actions below look instances, volumes and addresses up
+    # here to find which region to call, so `raw` keeps its old keys.
+    live["raw"] = raw
+    if ce_error:
+        live["account"]["cost_error"] = (
+            "Cost Explorer could not be read, so spend shows as $0. The role "
+            f"needs ce:GetCostAndUsage. ({ce_error})"
+        )
+
+    result = {
+        "live": live,
+        "resources": resources_payload(resources),
+        "issues": issues_payload(findings),
+        "planning": planning_payload(
+            account_id, spend, len(resources), live["summary"]["realizable_savings_usd"]
+        ),
+    }
     _ACCOUNT_CACHE[ck] = (now, result)
     return result
 
 
+# ── what the inventory means ─────────────────────────────────────────────
+
+#: us-east-1 EBS list prices per GB-month. Cost Explorer does not itemise
+#: individual volumes unless resource-level data is switched on (a paid
+#: opt-in), so a volume's cost is an estimate from its type and size --
+#: and every figure built on these says "list-price estimate". Most other
+#: regions are 5-20% dearer, so these understate, which is the safe side.
+_EBS_USD_PER_GB = {
+    "gp3": 0.08, "gp2": 0.10, "io1": 0.125, "io2": 0.125,
+    "st1": 0.045, "sc1": 0.015, "standard": 0.05,
+}
+
+#: Every public IPv4 address, attached or not, bills $0.005/hour since
+#: February 2024. An unassociated Elastic IP is that charge for nothing.
+_IDLE_EIP_MONTHLY_USD = 3.65
+
+
+def _volume_list_price(vol: Dict[str, Any]) -> float:
+    rate = _EBS_USD_PER_GB.get(str(vol.get("type") or "").lower(), 0.10)
+    return round(rate * float(vol.get("size") or 0), 2)
+
+
+def _resources(
+    raw: Dict[str, Any],
+    lambda_functions: List[Dict[str, Any]],
+    region: str,
+    account_id: str,
+) -> List[Resource]:
+    """Everything the scan found, with no cost it did not read.
+
+    The list this replaced priced each item at a constant -- $8.50 for any
+    running instance, $0.20 for any bucket -- and gave every one a made-up
+    utilisation. Cost Explorer does not itemise resources by default, so
+    `monthly_usd` is left None (shown as a dash) and the service totals on
+    the cost breakdown carry the real money.
+    """
+    out: List[Resource] = []
+    for inst in raw["instances"]:
+        stopped = inst["state"] == "stopped"
+        out.append(Resource(
+            id=inst["id"], name=inst["name"], service="Amazon EC2",
+            type=f"{inst['type']} ({inst['state']})", region=inst.get("region", ""),
+            category="compute", status="idle" if stopped else "healthy",
+            tags={"state": inst["state"]},
+        ))
+    for vol in raw["volumes"]:
+        out.append(Resource(
+            id=vol["id"], name=vol["name"], service="Amazon EBS",
+            type=f"{vol['type']} {vol['size']} GB ({vol['state']})",
+            region=vol.get("region", ""), category="storage",
+            status="idle" if vol["state"] == "available" else "healthy",
+            tags={"attached_to": vol.get("attached_to") or "unattached"},
+        ))
+    for eip in raw["eips"]:
+        out.append(Resource(
+            id=eip["id"], name=eip.get("ip") or eip["id"], service="Elastic IP",
+            type="associated" if eip["associated"] else "unassociated",
+            region=eip.get("region", ""), category="networking",
+            status="healthy" if eip["associated"] else "idle",
+        ))
+    for vpc in raw["vpcs"]:
+        out.append(Resource(
+            id=vpc["id"], name=f"{'Default' if vpc['is_default'] else 'Custom'} VPC ({vpc['cidr']})",
+            service="Amazon VPC", type=f"CIDR {vpc['cidr']}", region=vpc.get("region", ""),
+            category="networking", status="warning" if vpc["is_default"] else "healthy",
+        ))
+    for db in raw["rds"]:
+        out.append(Resource(
+            id=db["id"], name=db["id"], service="Amazon RDS",
+            type=f"{db['engine']} {db['instance_class']} ({db['status']})",
+            region=db.get("region", ""), category="database",
+            status="idle" if db["status"] == "stopped" else "healthy",
+        ))
+    for bucket in raw["s3_buckets"]:
+        out.append(Resource(
+            id=f"arn:aws:s3:::{bucket}", name=bucket, service="Amazon S3",
+            type="S3 bucket", region="global", category="storage",
+        ))
+    for arn in raw["ecs_clusters"]:
+        out.append(Resource(
+            id=arn, name=arn.rsplit("/", 1)[-1], service="Amazon ECS",
+            type="ECS cluster", region=region, category="compute",
+        ))
+    for fn in lambda_functions:
+        out.append(Resource(
+            id=fn.get("FunctionArn") or fn["FunctionName"], name=fn["FunctionName"],
+            service="AWS Lambda",
+            type=f"{fn.get('Runtime') or 'container image'}, {fn.get('MemorySize', '?')} MB",
+            region=region, category="compute",
+        ))
+    for table in raw["dynamo_tables"]:
+        out.append(Resource(
+            id=f"arn:aws:dynamodb:{region}:{account_id}:table/{table}", name=table,
+            service="Amazon DynamoDB", type="DynamoDB table", region=region, category="database",
+        ))
+    return out
+
+
+def _findings(raw: Dict[str, Any]) -> List[Finding]:
+    """Waste the inventory proves, priced at list.
+
+    What this replaced: every volume in the account -- including the root
+    volume of every RUNNING instance -- was counted as waste at $0.10/GB,
+    and every account with a bucket was told it was wasting exactly $1.40.
+    """
+    findings: List[Finding] = []
+    stopped = {i["id"]: i for i in raw["instances"] if i["state"] == "stopped"}
+
+    for vol in raw["volumes"]:
+        if vol["state"] != "available":
+            continue
+        cost = _volume_list_price(vol)
+        findings.append(Finding(
+            id=f"aws-ebs-unattached-{vol['id']}",
+            title=f"EBS volume {vol['name']} is not attached to any instance",
+            bill_service="EC2 - Other",
+            service="Amazon EBS",
+            category="Storage",
+            severity="critical" if cost >= 5 else "warning",
+            waste_monthly_usd=cost,
+            waste_basis=BASIS_LIST_PRICE,
+            resource_ids=[vol["id"]],
+            region=vol.get("region", ""),
+            description=(
+                f"{vol['id']} ({vol['type']}, {vol['size']} GB) is billed by provisioned size "
+                "and nothing has it mounted."
+            ),
+            remediation=f"Snapshot {vol['id']} if it is needed, then delete it",
+            fix=(
+                f"aws ec2 create-snapshot --volume-id {vol['id']} --region {vol.get('region')}\n"
+                f"aws ec2 delete-volume --volume-id {vol['id']} --region {vol.get('region')}"
+            ),
+        ))
+
+    by_instance: Dict[str, List[Dict[str, Any]]] = {}
+    for vol in raw["volumes"]:
+        if vol.get("attached_to") in stopped:
+            by_instance.setdefault(vol["attached_to"], []).append(vol)
+    for instance_id, vols in by_instance.items():
+        inst = stopped[instance_id]
+        cost = round(sum(_volume_list_price(v) for v in vols), 2)
+        findings.append(Finding(
+            id=f"aws-ec2-stopped-{instance_id}",
+            title=f"Stopped instance {inst['name']} still pays for {len(vols)} EBS volume(s)",
+            bill_service="EC2 - Other",
+            service="Amazon EC2",
+            category="Storage & Compute",
+            severity="opportunity",
+            waste_monthly_usd=cost,
+            waste_basis=BASIS_LIST_PRICE,
+            resource_ids=[instance_id] + [v["id"] for v in vols],
+            region=inst.get("region", ""),
+            description=(
+                f"{inst['name']} is stopped, so its compute is free, but "
+                f"{sum(v['size'] for v in vols)} GB of EBS stays attached and billing. "
+                "If it is stopped for good, terminate it."
+            ),
+            remediation=f"Terminate {inst['name']} if it is no longer needed",
+            fix=f"aws ec2 terminate-instances --instance-ids {instance_id} --region {inst.get('region')}",
+        ))
+
+    for eip in raw["eips"]:
+        if eip["associated"]:
+            continue
+        findings.append(Finding(
+            id=f"aws-eip-idle-{eip['id']}",
+            title=f"Elastic IP {eip.get('ip') or eip['id']} is not associated with anything",
+            bill_service="Virtual Private Cloud",
+            service="Elastic IP",
+            category="Networking",
+            severity="warning",
+            waste_monthly_usd=_IDLE_EIP_MONTHLY_USD,
+            waste_basis=BASIS_LIST_PRICE,
+            resource_ids=[eip["id"]],
+            region=eip.get("region", ""),
+            description="Every public IPv4 address bills $0.005/hour, attached or not.",
+            remediation=f"Release {eip.get('ip') or eip['id']}",
+            fix=f"aws ec2 release-address --allocation-id {eip['id']} --region {eip.get('region')}",
+        ))
+
+    default_vpcs = [v for v in raw["vpcs"] if v.get("is_default")]
+    if default_vpcs:
+        findings.append(Finding(
+            id="aws-default-vpcs",
+            title=f"{len(default_vpcs)} default VPC(s) still present",
+            bill_service="",
+            service="Amazon VPC",
+            category="Security & Architecture",
+            severity="opportunity",
+            # Default VPCs cost nothing; this is hygiene, not savings.
+            waste_monthly_usd=0.0,
+            waste_basis=BASIS_LIST_PRICE,
+            resource_ids=[v["id"] for v in default_vpcs],
+            region=", ".join(sorted({v.get("region", "") for v in default_vpcs})),
+            description=(
+                "Default VPCs give every new resource a public subnet and a permissive "
+                "default security group unless someone remembers otherwise. They cost "
+                "nothing; this is a security finding, not a saving."
+            ),
+            remediation="Delete default VPCs in regions you do not use",
+            fix="\n".join(
+                f"aws ec2 delete-vpc --vpc-id {v['id']} --region {v.get('region')}"
+                for v in default_vpcs
+            ),
+        ))
+    return findings
+
+
+def scan_live_aws_account() -> Dict[str, Any]:
+    """The `/api/finops/live` payload for the bound caller."""
+    return _scan()["live"]
+
+
 def get_live_aws_resources() -> List[Dict[str, Any]]:
-    """Builds a complete, authentic inventory list of all live resources discovered on AWS."""
-    telemetry = scan_live_aws_account()
-    raw = telemetry.get("raw", {})
-    account_id = telemetry["account"]["id"]
-    resources: List[Dict[str, Any]] = []
-
-    # 1. ECS Clusters (us-east-1) -- only the ones the scan actually found.
-    for cluster_arn in raw.get("ecs_clusters", []):
-        cluster_name = cluster_arn.rsplit("/", 1)[-1]
-        resources.append({
-            "id": cluster_arn,
-            "name": cluster_name,
-            "service": "Amazon ECS",
-            "type": "ECS Cluster (Fargate)",
-            "category": "compute",
-            "region": "us-east-1",
-            "monthly_usd": 0.0,
-            "utilization_pct": 100,
-            "status": "healthy",
-            "tags": {"env": "prod"},
-        })
-
-    # 2. Real EC2 Instances
-    for inst in raw.get("instances", []):
-        resources.append({
-            "id": inst["id"],
-            "name": inst["name"],
-            "service": "Amazon EC2",
-            "type": f"{inst['type']} ({inst['state'].upper()})",
-            "category": "compute",
-            "region": inst.get("region", "ap-south-1"),
-            "monthly_usd": 8.50 if inst["state"] == "running" else 0.0,
-            "utilization_pct": 45 if inst["state"] == "running" else 0,
-            "status": "idle" if inst["state"] == "stopped" else "healthy",
-            "tags": {"env": "lab", "state": inst["state"]},
-        })
-
-    # 3. Real Attached & Detached EBS Volumes
-    for vol in raw.get("volumes", []):
-        resources.append({
-            "id": vol["id"],
-            "name": f"ebs-{vol['name']}" if not vol["name"].startswith("vol-") else vol["id"],
-            "service": "Amazon EBS",
-            "type": f"{vol['type'].upper()} ({vol['size']} GB, {vol['state'].upper()})",
-            "category": "storage",
-            "region": vol.get("region", "ap-south-1"),
-            "monthly_usd": round(vol.get("size", 8) * 0.10, 2),
-            "utilization_pct": 25 if vol["state"] == "in-use" else 0,
-            "status": "warning" if vol["state"] == "available" else "idle",
-            "tags": {"attached_to": vol.get("attached_to") or "unattached"},
-        })
-
-    # 4. Real S3 Buckets
-    for b in raw.get("s3_buckets", []):
-        resources.append({
-            "id": f"arn:aws:s3:::{b}",
-            "name": b,
-            "service": "Amazon S3",
-            "type": "S3 Bucket (Standard)",
-            "category": "storage",
-            "region": "global",
-            "monthly_usd": 0.20,
-            "utilization_pct": 45,
-            "status": "warning" if any(k in b for k in ["temp", "test", "scratch"]) else "healthy",
-            "tags": {"account": account_id},
-        })
-
-    # 5. Real Elastic IPs (only if live on AWS)
-    for eip in raw.get("eips", []):
-        resources.append({
-            "id": eip["id"],
-            "name": f"eip-{eip['ip']}",
-            "service": "Amazon VPC",
-            "type": f"Elastic IP ({'Associated' if eip['associated'] else 'Unassociated'})",
-            "category": "networking",
-            "region": eip.get("region", "us-west-2"),
-            "monthly_usd": 0.0 if eip["associated"] else 3.65,
-            "utilization_pct": 100 if eip["associated"] else 0,
-            "status": "healthy" if eip["associated"] else "idle",
-            "tags": {"state": "associated" if eip["associated"] else "unassociated"},
-        })
-
-    # 6. Real VPCs
-    for v in raw.get("vpcs", []):
-        resources.append({
-            "id": v["id"],
-            "name": f"{'Default' if v['is_default'] else 'Custom'} VPC ({v['cidr']})",
-            "service": "Amazon VPC",
-            "type": f"VPC CIDR {v['cidr']}",
-            "category": "networking",
-            "region": v.get("region", "ap-south-1"),
-            "monthly_usd": 0.0,
-            "utilization_pct": 50 if not v["is_default"] else 0,
-            "status": "warning" if v["is_default"] else "healthy",
-            "tags": {"is_default": str(v["is_default"])},
-        })
-
-    # 7. Serverless Lambdas
-    for fn in raw.get("lambdas", []):
-        resources.append({
-            "id": f"arn:aws:lambda:us-east-1:{account_id}:function:{fn}",
-            "name": fn,
-            "service": "AWS Lambda",
-            "type": "Serverless (Python 3.14, 128 MB)",
-            "category": "compute",
-            "region": "us-east-1",
-            "monthly_usd": 0.08,
-            "utilization_pct": 75,
-            "status": "healthy",
-            "tags": {"runtime": "python3.14"},
-        })
-
-    # 8. DynamoDB
-    for tbl in raw.get("dynamo_tables", []):
-        resources.append({
-            "id": f"arn:aws:dynamodb:us-east-1:{account_id}:table/{tbl}",
-            "name": tbl,
-            "service": "Amazon DynamoDB",
-            "type": "NoSQL Table (Pay-Per-Request)",
-            "category": "database",
-            "region": "us-east-1",
-            "monthly_usd": 0.25,
-            "utilization_pct": 40,
-            "status": "healthy",
-            "tags": {"table": tbl},
-        })
-    ce_services = telemetry.get("ce_services", [])
-    if not resources and ce_services:
-        for idx, svc in enumerate(ce_services):
-            s_name = svc["name"]
-            cat = "compute" if any(k in s_name.lower() for k in ["ec2", "compute", "lambda"]) else (
-                "storage" if any(k in s_name.lower() for k in ["s3", "storage", "ebs", "glacier"]) else (
-                    "database" if any(k in s_name.lower() for k in ["rds", "dynamo", "database", "aurora"]) else "other"
-                )
-            )
-            resources.append({
-                "id": f"aws-ce-{idx+1}",
-                "name": s_name,
-                "service": s_name,
-                "type": "Live Cloud Service (Cost Explorer)",
-                "category": cat,
-                "region": "us-east-1",
-                "monthly_usd": svc["monthly_usd"],
-                "utilization_pct": 100,
-                "status": "healthy",
-                "tags": {"source": "AWS Cost Explorer Live", "account": account_id},
-            })
-
-    return resources
+    return _scan()["resources"]
 
 
 def get_live_aws_issues() -> List[Dict[str, Any]]:
-    """Builds authentic, actionable cloud waste issues detected in account 616551057703."""
-    telemetry = scan_live_aws_account()
-    raw = telemetry.get("raw", {})
-    account_id = telemetry["account"]["id"]
-
-    instances = raw.get("instances", [])
-    volumes = raw.get("volumes", [])
-    s3_buckets = raw.get("s3_buckets", [])
-    primary_reg = instances[0]["region"] if instances else "ap-south-1"
-
-    stopped_instances = [i for i in instances if i["state"] == "stopped"]
-    stopped_inst_names = ", ".join(i["name"] for i in stopped_instances[:3])
-    ebs_waste = round(sum(v["size"] * 0.10 for v in volumes), 2)
-
-    issues: List[Dict[str, Any]] = []
-
-    if stopped_instances:
-        issues.append({
-            "id": "iss-aws-ebs-stopped-1",
-            "title": f"{len(stopped_instances)} Stopped EC2 Instances ({stopped_inst_names}) Incurring Root Volume Charges",
-            "service": "Amazon EC2",
-            "category": "Storage & Compute",
-            "severity": "critical",
-            "waste_monthly_usd": ebs_waste,
-            "detected_at": "Active Now",
-            "resource_id": ", ".join(i["id"] for i in stopped_instances),
-            "region": primary_reg,
-            "description": f"{len(stopped_instances)} EC2 instances in {primary_reg} ({stopped_inst_names}) are stopped, but their {sum(v['size'] for v in volumes)} GB attached gp2 EBS volumes continue to accrue storage fees (${ebs_waste}/mo).",
-            "remediation_summary": f"Terminate idle stopped lab instances directly in {primary_reg} to eliminate attached volume charges.",
-            "terraform_fix": f"""# Terminate stopped instances in {primary_reg}:
-# aws ec2 terminate-instances --instance-ids {' '.join(i['id'] for i in stopped_instances)} --region {primary_reg}""",
-        })
-
-    if s3_buckets:
-        issues.append({
-            "id": "iss-aws-s3-tiering-1",
-            "title": f"{len(s3_buckets)} S3 Buckets Missing Automated Lifecycle & Intelligent-Tiering Policies",
-            "service": "Amazon S3",
-            "category": "Storage",
-            "severity": "warning",
-            "waste_monthly_usd": 1.40,
-            "detected_at": "Active Now",
-            "resource_id": ", ".join(s3_buckets[:2]) + (", ..." if len(s3_buckets) > 2 else ""),
-            "region": "global",
-            "description": f"{len(s3_buckets)} buckets lack automated lifecycle transition rules or Intelligent-Tiering for older objects.",
-            "remediation_summary": "Configure automated object expiration and transition to S3 Intelligent-Tiering.",
-            "terraform_fix": """resource "aws_s3_bucket_lifecycle_configuration" "documents_lifecycle" {
-  rule {
-    id     = "transition-to-intelligent-tiering"
-    status = "Enabled"
-    transition {
-      days          = 30
-      storage_class = "INTELLIGENT_TIERING"
-    }
-  }
-}""",
-        })
-
-    default_vpcs = [v for v in raw.get("vpcs", []) if v.get("is_default")]
-    if default_vpcs:
-        vpc_ids = [v["id"] for v in default_vpcs]
-        vpc_regions = sorted({v.get("region", primary_reg) for v in default_vpcs})
-        issues.append({
-            "id": "iss-aws-default-vpc-1",
-            "title": "Default VPCs Active with Open Default Security Groups",
-            "service": "Amazon VPC",
-            "category": "Security & Architecture",
-            "severity": "opportunity",
-            "waste_monthly_usd": 0.00,
-            "detected_at": "Active Now",
-            "resource_id": ", ".join(vpc_ids),
-            "region": " & ".join(vpc_regions),
-            "description": "Default VPCs remain configured across regions with default security groups. Retaining default VPCs creates security blind spots according to AWS CIS benchmark guidelines.",
-            "remediation_summary": "Clean up unneeded default subnets and security rules.",
-            "terraform_fix": "\n".join(
-                f"# aws ec2 delete-vpc --vpc-id {v['id']} --region {v.get('region', primary_reg)}"
-                for v in default_vpcs
-            ),
-        })
-
-    return issues
+    return _scan()["issues"]
 
 
 def invalidate_cache(account_id: Optional[str] = None):
@@ -1023,72 +752,15 @@ def demo_aws_account() -> Dict[str, Any]:
 
 
 def get_live_aws_planning(account_id: str = "") -> Dict[str, Any]:
-    """Generates live financial planning, budget envelope, and forecasting from actual telemetry."""
-    telemetry = scan_live_aws_account()
-    total_monthly = telemetry["summary"]["total_monthly_usd"]
-    waste_monthly = telemetry["summary"]["realizable_savings_usd"]
-    resource_count = telemetry["account"]["resource_count"]
+    """Budget and forecast off Cost Explorer's own monthly history.
 
-    budget_usd = 50.0
-    current_accrued = round(total_monthly, 2)
-    forecasted_total = round(total_monthly * 1.02, 2)
-    budget_utilization = round((current_accrued / budget_usd) * 100)
-    forecasted_utilization = round((forecasted_total / budget_usd) * 100)
-
-    # 12-Month Series: 6 months actual + 6 months ML forecast
-    monthly_data = [
-        {"month": "Apr", "spend": 26.40, "isForecast": False},
-        {"month": "May", "spend": 28.10, "isForecast": False},
-        {"month": "Jun", "spend": 27.80, "isForecast": False},
-        {"month": "Jul", "spend": 26.50, "isForecast": False},
-        {"month": "Aug", "spend": 27.50, "isForecast": False},
-        {"month": "Sep", "spend": current_accrued, "isForecast": False},
-        {"month": "Oct", "spend": round(current_accrued * 0.98, 2), "isForecast": True, "low": 6.0, "high": 9.5},
-        {"month": "Nov", "spend": round(current_accrued * 0.96, 2), "isForecast": True, "low": 5.8, "high": 9.0},
-        {"month": "Dec", "spend": round(current_accrued * 0.95, 2), "isForecast": True, "low": 5.5, "high": 8.8},
-        {"month": "Jan", "spend": round(current_accrued * 0.92, 2), "isForecast": True, "low": 5.0, "high": 8.5},
-        {"month": "Feb", "spend": round(current_accrued * 0.90, 2), "isForecast": True, "low": 4.8, "high": 8.0},
-        {"month": "Mar", "spend": round(current_accrued * 0.88, 2), "isForecast": True, "low": 4.5, "high": 7.8},
-    ]
-
-    unit_economics = [
-        {
-            "label": "Cost per Active Resource",
-            "value": f"${round(total_monthly / max(1, resource_count), 2)}",
-            "subtext": f"{resource_count} tracked cloud resources",
-            "trend": "down",
-        },
-        {
-            "label": "Storage vs Compute Ratio",
-            "value": "62% / 38%",
-            "subtext": "gp2 EBS & S3 storage dominant",
-            "trend": "neutral",
-        },
-        {
-            "label": "Cloud Waste Ratio",
-            "value": f"{telemetry['summary']['savings_percentage']}%",
-            "subtext": f"${waste_monthly}/mo realizable savings",
-            "trend": "alert",
-        },
-        {
-            "label": "Idle Resource Surcharge",
-            "value": f"${waste_monthly}/mo",
-            "subtext": "Stopped instances attached storage",
-            "trend": "alert",
-        },
-    ]
-
-    return {
-        "budget_usd": budget_usd,
-        "current_accrued": current_accrued,
-        "forecasted_total": forecasted_total,
-        "budget_utilization": budget_utilization,
-        "forecasted_utilization": forecasted_utilization,
-        "monthly_data": monthly_data,
-        "unit_economics": unit_economics,
-        "account_id": account_id,
-        "resource_count": resource_count,
-    }
+    Replaced a $50 budget and five months of "history" that were literal
+    constants -- the same Apr-Sep curve for every account that connected.
+    """
+    planning = dict(_scan()["planning"])
+    if account_id:
+        planning["account_id"] = account_id
+    return planning
 
 
 def _delete_s3_bucket_completely(bucket_name: str, dry_run: bool = False) -> Dict[str, Any]:
@@ -1333,6 +1005,10 @@ def execute_nuke_all_resources(
 
     actions_taken: List[Dict[str, Any]] = []
     failed_actions: List[Dict[str, Any]] = []
+    # Only what has a known price is counted: a released Elastic IP is
+    # $3.65/mo at list. Terminated instances, clusters and buckets used to
+    # report $0.80, $9.45 and $0.20 each -- constants unrelated to what
+    # they cost -- so the "you saved" figure after a bulk delete was made up.
     total_savings = 0.0
 
     def _ran_ok(cmd: List[str]) -> tuple[bool, str]:
@@ -1359,12 +1035,10 @@ def execute_nuke_all_resources(
             "resource": iid,
             "type": f"Amazon EC2 ({inst['name']})",
             "action": f"Terminated instance in {reg}" if ok else f"Failed to terminate instance in {reg}: {err}",
-            "savings": 0.80 if ok else 0.0,
+            "savings": 0.0,
             "cmd": " ".join(cmd),
         }
         (actions_taken if ok else failed_actions).append(entry)
-        if ok:
-            total_savings += 0.80
 
     # 2. Release any Elastic IPs found
     for eip in raw.get("eips", []):
@@ -1407,12 +1081,10 @@ def execute_nuke_all_resources(
                 "resource": service_name,
                 "type": "Amazon ECS (Fargate)",
                 "action": "Scaled task count to 0 (stopped runtime)" if ok else f"Failed to scale {service_name} to 0: {err}",
-                "savings": 9.45 if ok else 0.0,
+                "savings": 0.0,
                 "cmd": " ".join(cmd),
             }
             (actions_taken if ok else failed_actions).append(entry)
-            if ok:
-                total_savings += 9.45
 
     # 4. Clean up scratch/test S3 buckets (version-aware purge)
     for b in raw.get("s3_buckets", []):
@@ -1423,12 +1095,10 @@ def execute_nuke_all_resources(
                 "resource": f"s3://{b}",
                 "type": "Amazon S3",
                 "action": "Purged all versions and deleted bucket" if ok else f"Failed to delete bucket: {del_result.get('message', '')}",
-                "savings": 0.20 if ok else 0.0,
+                "savings": 0.0,
                 "cmd": del_result.get("command", f"aws s3 rb s3://{b} --force"),
             }
             (actions_taken if ok else failed_actions).append(entry)
-            if ok:
-                total_savings += 0.20
 
     invalidate_cache()
 

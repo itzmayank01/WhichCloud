@@ -403,8 +403,12 @@ def fetch(config: dict, secret: str, start: date, end: date) -> Iterator[Billing
     them per group, which is what makes the amortised/unblended toggle in
     the report a read rather than an estimate.
     """
-    client = _session(config).client("ce")
+    yield from fetch_with_client(_session(config).client("ce"), start, end)
 
+
+def fetch_with_client(client, start: date, end: date) -> Iterator[BillingFact]:
+    """`fetch`, for a caller already holding a Cost Explorer client --
+    the live scan, which has assumed the role once for all its reads."""
     token = None
     while True:
         request = {

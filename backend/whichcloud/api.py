@@ -50,6 +50,8 @@ from .pricing import store
 from .pricing.models import REGIONS
 from .auth import current_owner, finops_owner
 from . import entitlements, plans
+# Aliased: a bare `secrets` reads as the standard library's module.
+from . import secrets as secret_store
 from .requirements import Requirement
 
 @contextlib.asynccontextmanager
@@ -3005,6 +3007,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
     #: covering five faults with five different fixes.
     identity_problem = ""
     existing_connection = None
+    service_account_email = ""
 
     if p == "aws":
         from whichcloud.connections import aws as conn_aws
@@ -3072,9 +3075,26 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
             {"title": s.title, "body": s.body, "snippet": s.snippet, "language": s.language}
             for s in setup_obj.steps
         ]
+        # Asked before the person goes and creates a service principal, so
+        # a deployment that cannot hold their secret says so up front.
+        if not secret_store.available():
+            identity_problem = (
+                "This deployment cannot store an Azure client secret yet "
+                f"({secret_store.KEY_ENV} is not set), so Azure cannot be connected."
+            )
     elif p == "gcp":
         from whichcloud.connections import gcp as conn_gcp
 
+        # The identity the customer grants access to. The connect page used
+        # to show a hard-coded address belonging to nobody, so a customer
+        # who followed it exactly granted access to an account this
+        # deployment does not hold, and verification could never succeed.
+        service_account_email = conn_gcp.our_service_account_email()
+        if not service_account_email:
+            identity_problem = (
+                f"This deployment has no GCP identity ({conn_gcp.SA_JSON_ENV} "
+                "is not set), so there is no service account to grant access to."
+            )
         setup_obj = conn_gcp.setup(cfg)
         grants = setup_obj.grants
         stores_secret = setup_obj.stores_secret
@@ -3104,6 +3124,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         "our_account_id": our_account_id,
         "identity_problem": identity_problem,
         "existing_connection": existing_connection,
+        "service_account_email": service_account_email,
     }
 
 
@@ -3164,6 +3185,14 @@ def connection_verify(
     elif p == "azure":
         from whichcloud.connections import azure as conn_azure
 
+        # Refused before Azure is contacted: verifying a secret we would
+        # then have to either drop or store in the clear helps nobody.
+        if not secret_store.available():
+            raise HTTPException(
+                503,
+                f"This deployment cannot store an Azure client secret yet "
+                f"({secret_store.KEY_ENV} is not set). Nothing was sent to Azure.",
+            )
         res = conn_azure.verify(creds)
     elif p == "gcp":
         from whichcloud.connections import gcp as conn_gcp
@@ -3183,9 +3212,8 @@ def connection_verify(
     #
     # `creds` holds the role ARN and external id for AWS -- identifiers, not
     # secrets. The AssumeRole design exists so nothing worth stealing is at
-    # rest here. (Azure's client secret would need the `secret` BYTEA column
-    # and Fernet before that provider is wired up; it is not, and this only
-    # runs for a provider whose read path exists.)
+    # rest here. Azure's client secret is the exception, and is sealed
+    # below.
     if res.ok:
         # GitHub's `github_token` is a real secret (repo read access),
         # unlike AWS's role ARN/external id above -- it is read once for
@@ -3194,9 +3222,35 @@ def connection_verify(
         # that is never written cannot later leak from a dump or a log of
         # this table.
         saved_config = creds
+        sealed: Optional[bytes] = None
         if p == "github":
             saved_config = {k: v for k, v in creds.items() if k != "github_token"}
+        elif p == "azure":
+            # The client secret is the one credential this product holds.
+            # It used to be written here verbatim -- `saved_config = creds`
+            # -- into the plain JSONB `config` column, readable by anyone
+            # who could read the table. Now it is sealed into `secret`, and
+            # `config` keeps only the identifiers.
+            from whichcloud.connections import azure as conn_azure
+
+            tenant, client_id, client_secret, subscription = conn_azure._credentials(creds)
+            sealed = secret_store.seal(client_secret)
+            saved_config = {
+                "tenant_id": tenant,
+                "client_id": client_id,
+                "subscription_id": subscription,
+                "subscription_name": str((res.data or {}).get("subscription_name") or ""),
+            }
+        elif p == "gcp":
+            # Discovered during verify; stored so the next read does not
+            # have to list the dataset again.
+            saved_config = {**creds, **{
+                k: v for k, v in (res.data or {}).items() if k in ("table", "detailed")
+            }}
         try:
+            save_kwargs: dict = {}
+            if sealed is not None:
+                save_kwargs["secret"] = sealed
             store.save_connection(
                 owner=owner,
                 provider=p,
@@ -3204,7 +3258,10 @@ def connection_verify(
                 account_id=res.account_id or "",
                 config=saved_config,
                 status="active",
+                **save_kwargs,
             )
+            if p in ("azure", "gcp") and res.account_id:
+                _invalidate_provider_cache(p, res.account_id)
             if p == "aws" and res.account_id:
                 try:
                     from whichcloud.connections.aws_live import invalidate_cache
@@ -3420,6 +3477,87 @@ def _aws_credentials_for(owner: str) -> dict:
     return creds
 
 
+#: Providers whose live read goes through `_provider_scan` below. AWS has
+#: its own path (AssumeRole + boto3); GitHub has no bill to read.
+_SCANNED_PROVIDERS = ("azure", "gcp")
+
+
+def _invalidate_provider_cache(provider: str, account_id: Optional[str] = None) -> None:
+    if provider == "azure":
+        from whichcloud.connections.azure_live import invalidate_cache
+    elif provider == "gcp":
+        from whichcloud.connections.gcp_live import invalidate_cache
+    else:
+        return
+    invalidate_cache(account_id)
+
+
+def _provider_scan(owner: str, provider: str, sync: bool = False) -> dict:
+    """THIS caller's Azure or GCP account, scanned -- or a 4xx saying why not.
+
+    Resolved by owner, never by the `account_id` query parameter: the
+    parameter is what the page asked for, the connection row is what this
+    person is allowed to read. Same rule as `_aws_credentials_for`.
+    """
+    label = {"azure": "Azure subscription", "gcp": "GCP billing export"}[provider]
+    try:
+        conn = store.get_connection(owner, provider)
+    except Exception as exc:
+        raise HTTPException(503, f"Could not read your connection: {exc}") from exc
+    if not conn or conn.get("status") != "active" or not conn.get("account_id"):
+        raise HTTPException(
+            409,
+            f"Connect your own {label} first. WhichCloud reads cost and "
+            "resource data through read-only access you grant, so there is "
+            "nothing to show until that exists.",
+        )
+
+    cfg = conn.get("config") or {}
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg)
+        except Exception:
+            cfg = {}
+
+    if sync:
+        _invalidate_provider_cache(provider, conn.get("account_id"))
+
+    try:
+        if provider == "azure":
+            from whichcloud.connections import azure_live
+
+            try:
+                secret = secret_store.open_sealed(store.get_connection_secret(owner, "azure"))
+            except secret_store.SecretsUnavailable as exc:
+                raise HTTPException(503, str(exc)) from exc
+            if not secret:
+                # Connected before secrets were sealed (the secret was never
+                # kept), or the row was edited by hand. Either way the only
+                # fix is to paste it again.
+                raise HTTPException(
+                    409,
+                    "This Azure connection has no stored client secret. "
+                    "Reconnect it to paste the secret again.",
+                )
+            return azure_live.scan(cfg, secret)
+
+        from whichcloud.connections import gcp, gcp_live
+
+        if not (cfg.get("table") or "").strip():
+            cfg = {**cfg, "table": gcp.discover_table(cfg)}
+        return gcp_live.scan(cfg)
+    except HTTPException:
+        raise
+    except (ValueError, PermissionError) as exc:
+        # The provider refused, with a reason written for the reader (a
+        # role removed, a secret expired, an export table gone).
+        raise HTTPException(502, str(exc)) from exc
+    except Exception as exc:
+        import logging
+        logging.getLogger("whichcloud.api").error("%s scan failed: %s", provider, exc)
+        raise HTTPException(502, f"Could not read your {label}: {exc}") from exc
+
+
 def _optional_owner(authorization: str | None) -> str | None:
     if not authorization or not authorization.lower().startswith("bearer "):
         return None
@@ -3464,12 +3602,15 @@ def finops_live(
         except KeyError:
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        return _provider_scan(finops_owner(current_owner(authorization)), p, sync)["live"]
+
     if p != "aws":
         raise HTTPException(
             501,
-            f"Live cost data for {p} is not implemented yet. WhichCloud can "
-            "price and compare architectures on every cloud, but reading an "
-            "existing bill is wired up for AWS only so far.",
+            f"Live cost data for {p} is not implemented. WhichCloud reads "
+            "existing bills from AWS, Azure and GCP.",
         )
 
     from whichcloud.auth import current_owner
@@ -3515,8 +3656,13 @@ def finops_resources(
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
         return {"resources": rows, "provider": p, "account_id": "demo"}
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        scan = _provider_scan(finops_owner(current_owner(authorization)), p, sync)
+        return {"resources": scan["resources"], "provider": p, "account_id": scan["live"]["account"]["id"]}
+
     if p != "aws":
-        raise HTTPException(501, f"Resource inventory for {p} is not implemented yet.")
+        raise HTTPException(501, f"Resource inventory for {p} is not implemented.")
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3564,8 +3710,13 @@ def finops_issues(
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
         return {"issues": issues, "provider": p, "account_id": "demo"}
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        scan = _provider_scan(finops_owner(current_owner(authorization)), p, sync)
+        return {"issues": scan["issues"], "provider": p, "account_id": scan["live"]["account"]["id"]}
+
     if p != "aws":
-        raise HTTPException(501, f"Waste detection for {p} is not implemented yet.")
+        raise HTTPException(501, f"Waste detection for {p} is not implemented.")
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3721,8 +3872,12 @@ def finops_planning(
         except KeyError:
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
 
+    if p in _SCANNED_PROVIDERS:
+        from whichcloud.auth import current_owner
+        return _provider_scan(finops_owner(current_owner(authorization)), p, sync)["planning"]
+
     if p != "aws":
-        raise HTTPException(501, f"Budget and forecast for {p} is not implemented yet.")
+        raise HTTPException(501, f"Budget and forecast for {p} is not implemented.")
 
     from whichcloud.auth import current_owner
     owner = current_owner(authorization)
@@ -3768,7 +3923,19 @@ def _categorize_service(service: str) -> str:
     for keywords, label in _SERVICE_CATEGORIES:
         if any(k.lower() in service.lower() for k in keywords):
             return label
-    return "Other"
+    # The list above is Cost Explorer's wording. Azure's "Virtual Machines"
+    # and GCP's "Compute Engine" are not in it, and every Azure and GCP row
+    # read "Other" until this fallback.
+    from whichcloud.connections.finops_payload import categorize
+
+    kind = categorize(service)
+    if kind == "compute":
+        # `categorize` reads anything unrecognised as compute; a report
+        # column should say Other unless the name actually says compute.
+        compute_words = ("compute", "virtual machine", "kubernetes", "app service",
+                         "functions", "container", "cloud run")
+        return "Compute" if any(w in service.lower() for w in compute_words) else "Other"
+    return {"networking": "Network", "cache": "Database"}.get(kind, kind.title())
 
 
 def _first_of_month_minus(d, months: int):
@@ -3821,8 +3988,8 @@ def finops_reports(
         except KeyError:
             raise HTTPException(400, f"No demo dataset for provider {p!r}.") from None
 
-    if p != "aws":
-        raise HTTPException(501, f"Cost reports for {p} are not implemented yet.")
+    if p != "aws" and p not in _SCANNED_PROVIDERS:
+        raise HTTPException(501, f"Cost reports for {p} are not implemented.")
 
     owner = finops_owner(current_owner(authorization))
 
@@ -3830,17 +3997,19 @@ def finops_reports(
 
     from whichcloud.connections import aws as aws_conn
 
-    try:
-        conn = store.get_connection(owner, "aws")
-    except Exception as exc:
-        raise HTTPException(503, f"Could not read your connection: {exc}") from exc
-    if not conn:
-        raise HTTPException(
-            409,
-            "Connect your own AWS account first. WhichCloud reads cost "
-            "reports through a role you create in your account, so there is "
-            "nothing to show until that role exists.",
-        )
+    conn: dict = {}
+    if p == "aws":
+        try:
+            conn = store.get_connection(owner, "aws") or {}
+        except Exception as exc:
+            raise HTTPException(503, f"Could not read your connection: {exc}") from exc
+        if not conn:
+            raise HTTPException(
+                409,
+                "Connect your own AWS account first. WhichCloud reads cost "
+                "reports through a role you create in your account, so there is "
+                "nothing to show until that role exists.",
+            )
 
     b = bin.lower()
     today = date.today()
@@ -3858,14 +4027,22 @@ def finops_reports(
             f"⇄ {month_start:%b %d} - {today:%b %d, %Y}"
         )
 
-    try:
-        facts = list(aws_conn.fetch(conn["config"] or {}, "", fetch_start, tomorrow))
-    except ValueError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    except Exception as exc:
-        import logging
-        logging.getLogger("whichcloud.api").error("Cost Explorer fetch failed: %s", exc)
-        raise HTTPException(502, f"Could not read Cost Explorer: {exc}") from exc
+    if p in _SCANNED_PROVIDERS:
+        # The scan already read six months of daily facts for the planning
+        # chart; the report is a different cut of the same rows, so it
+        # costs no second round of throttled cost queries.
+        scan = _provider_scan(owner, p)
+        facts = [f for f in scan["facts"] if fetch_start <= f.usage_date < tomorrow]
+        conn = {"account_id": scan["live"]["account"]["id"]}
+    else:
+        try:
+            facts = list(aws_conn.fetch(conn["config"] or {}, "", fetch_start, tomorrow))
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except Exception as exc:
+            import logging
+            logging.getLogger("whichcloud.api").error("Cost Explorer fetch failed: %s", exc)
+            raise HTTPException(502, f"Could not read Cost Explorer: {exc}") from exc
 
     def _sum(rows) -> float:
         return round(float(sum(f.unblended_usd for f in rows)), 2)
@@ -3991,7 +4168,7 @@ def finops_reports(
             "resource": service,
             "category": _categorize_service(service),
             "subcategory": "",
-            "account": f"AWS ({account_label})",
+            "account": f"{p.upper()} ({account_label})",
             "region": region,
             "accrued_usd": round(amount, 2),
             "prev_usd": round(prev_amount, 2) if prev_amount is not None else None,
@@ -4001,7 +4178,7 @@ def finops_reports(
         })
 
     return {
-        "report_name": f"All Resources (AWS {account_label})",
+        "report_name": f"All Resources ({p.upper()} {account_label})",
         "timeframe": "Trailing 6 months" if b == "monthly" else "Month to Date",
         "date_range": f"{fetch_start:%b %Y} - {today:%b %Y}" if b == "monthly" else f"{month_start:%b %d} - {today:%b %d, %Y}",
         "comparing_label": comparing_label,

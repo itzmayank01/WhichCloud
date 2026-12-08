@@ -27,12 +27,14 @@ export function FinOpsPlanningView({
       const saved = localStorage.getItem(storageKey);
       if (saved) return parseFloat(saved) || 50.0;
     }
-    return provider === "aws" ? 50.0 : 12000.0;
+    // Replaced by the account's suggested budget once planning data loads.
+    return 0;
   });
 
   const [showEditBudgetModal, setShowEditBudgetModal] = useState(false);
   const [tempBudget, setTempBudget] = useState(String(budgetUsd));
   const [liveData, setLiveData] = useState<FinOpsPlanningResponse | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -49,6 +51,7 @@ export function FinOpsPlanningView({
         }
       } catch (err) {
         console.error("Failed to load live planning data:", err);
+        if (mounted) setLoadError(err instanceof Error ? err.message : "the request failed");
       }
     })();
 
@@ -57,31 +60,24 @@ export function FinOpsPlanningView({
     };
   }, [provider, accountId, storageKey, getToken]);
 
-  // Spend metrics
-  const currentAccrued = liveData ? liveData.current_accrued : (provider === "aws" ? 24.98 : 8420.5);
-  const forecastedTotal = liveData ? liveData.forecasted_total : (provider === "aws" ? 25.50 : 10150.0);
+  /* No figures until the account's own arrive. These used to fall back to
+     $24.98 accrued and a fixed Apr-Mar curve -- shown, unlabelled, to anyone
+     whose planning request failed, as if it were their bill. */
+  if (!liveData) {
+    return (
+      <div className="mt-6 rounded-2xl border border-line bg-surface p-8 text-center text-[13.5px] text-ink-3">
+        {loadError ? `Could not load budget and forecast: ${loadError}` : "Loading budget and forecast…"}
+      </div>
+    );
+  }
+
+  const currentAccrued = liveData.current_accrued;
+  const forecastedTotal = liveData.forecasted_total;
   const budgetUtilization = Math.round((currentAccrued / Math.max(1, budgetUsd)) * 100);
   const forecastedUtilization = Math.round((forecastedTotal / Math.max(1, budgetUsd)) * 100);
+  const monthlyData = liveData.monthly_data;
 
-  // 12-Month Data
-  const monthlyData = liveData?.monthly_data && liveData.monthly_data.length > 0
-    ? liveData.monthly_data
-    : [
-        { month: "Apr", spend: 26.40, isForecast: false },
-        { month: "May", spend: 28.10, isForecast: false },
-        { month: "Jun", spend: 27.80, isForecast: false },
-        { month: "Jul", spend: 26.50, isForecast: false },
-        { month: "Aug", spend: 27.50, isForecast: false },
-        { month: "Sep", spend: 24.98, isForecast: false },
-        { month: "Oct", spend: 24.20, isForecast: true, low: 22.0, high: 26.5 },
-        { month: "Nov", spend: 23.80, isForecast: true, low: 21.5, high: 26.0 },
-        { month: "Dec", spend: 23.50, isForecast: true, low: 21.0, high: 25.8 },
-        { month: "Jan", spend: 22.90, isForecast: true, low: 20.5, high: 25.0 },
-        { month: "Feb", spend: 22.40, isForecast: true, low: 20.0, high: 24.5 },
-        { month: "Mar", spend: 21.80, isForecast: true, low: 19.5, high: 24.0 },
-      ];
-
-  const maxVal = Math.max(...monthlyData.map((d) => d.high || d.spend), budgetUsd * 1.1, 35);
+  const maxVal = Math.max(...monthlyData.map((d) => d.high || d.spend), budgetUsd * 1.1, 1);
 
   return (
     <div className="mt-6 space-y-8">
@@ -282,48 +278,7 @@ export function FinOpsPlanningView({
               </p>
             </div>
           ))
-        ) : (
-          <>
-            <div className="rounded-2xl border border-line bg-surface p-5 shadow-xs">
-              <div className="flex items-center justify-between text-[12.5px] text-ink-3">
-                <span>Cost per Monthly Active User</span>
-                <Icon icon="mdi:account-group-outline" className="h-4 w-4 text-accent" />
-              </div>
-              <div className="mt-2 font-mono text-[24px] font-bold text-ink">
-                {formatCurrency(0.042, currency, 3)}
-              </div>
-              <p className="mt-1 text-[11.5px] text-emerald-500 font-medium">
-                ↓ 8.4% improvement vs Q3
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-line bg-surface p-5 shadow-xs">
-              <div className="flex items-center justify-between text-[12.5px] text-ink-3">
-                <span>Cost per 1,000 API Requests</span>
-                <Icon icon="mdi:api" className="h-4 w-4 text-accent" />
-              </div>
-              <div className="mt-2 font-mono text-[24px] font-bold text-ink">
-                {formatCurrency(0.018, currency, 3)}
-              </div>
-              <p className="mt-1 text-[11.5px] text-emerald-500 font-medium">
-                Optimal workload density
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-line bg-surface p-5 shadow-xs">
-              <div className="flex items-center justify-between text-[12.5px] text-ink-3">
-                <span>Compute vs Storage Ratio</span>
-                <Icon icon="mdi:pie-chart" className="h-4 w-4 text-accent" />
-              </div>
-              <div className="mt-2 font-mono text-[24px] font-bold text-ink">
-                74% / 26%
-              </div>
-              <p className="mt-1 text-[11.5px] text-ink-2">
-                Healthy SaaS architecture mix
-              </p>
-            </div>
-          </>
-        )}
+        ) : null}
       </div>
 
       {/* Edit Budget Modal */}

@@ -128,3 +128,20 @@ services:
       # credentials belong to.
       - key: WHICHCLOUD_AWS_ACCOUNT_ID
         sync: false
+      # REQUIRED for /connect/azure. Azure is the one provider where we hold
+      # a credential (the service principal's client secret), and it is
+      # stored Fernet-encrypted under this key. Unset, the Azure page says
+      # so before anyone creates a service principal, and verify refuses
+      # with a 503 before contacting Azure -- it never stores a secret in
+      # the clear. Generate once and keep it: rotating it means every Azure
+      # connection has to be re-authorised.
+      #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+      - key: WHICHCLOUD_SECRETS_KEY
+        sync: false
+      # REQUIRED for /connect/gcp. This deployment's own GCP service
+      # account key (the JSON itself, or a path to it). Customers grant
+      # THIS account's email read on their billing export dataset, so it
+      # needs no roles of its own in our project. The connect page shows
+      # the email from here -- it used to show a hard-coded one.
+      - key: WHICHCLOUD_GCP_SA_JSON
+        sync: false

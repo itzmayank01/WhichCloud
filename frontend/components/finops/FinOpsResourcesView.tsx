@@ -13,8 +13,11 @@ export interface CloudResource {
   type: string;
   category: "compute" | "database" | "storage" | "networking" | "cache";
   region: string;
-  monthly_usd: number;
-  utilization_pct: number;
+  /** null when the bill does not itemise this resource -- shown as a
+   *  dash, because "$0.00" would be a claim nobody measured. */
+  monthly_usd: number | null;
+  /** null unless a metric was actually read. */
+  utilization_pct: number | null;
   status: "healthy" | "idle" | "overprovisioned" | "warning";
   tags: {
     env: string;
@@ -287,7 +290,7 @@ interface ActionModalState {
   actionType: string;
   title: string;
   command: string;
-  savingsUsd: number;
+  savingsUsd: number | null;
 }
 
 export function FinOpsResourcesView({
@@ -380,7 +383,7 @@ export function FinOpsResourcesView({
     actionType: string,
     title: string,
     command: string,
-    savingsUsd: number
+    savingsUsd: number | null
   ) => {
     setConfirmModal({
       resource: res,
@@ -480,11 +483,10 @@ export function FinOpsResourcesView({
           }
 
           setActionNotice(
-            `Live AWS Execution Succeeded: ${confirmModal.title} on AWS (${confirmModal.resource.name}). Immediate savings: ${formatCurrency(
-              confirmModal.savingsUsd,
-              currency,
-              2
-            )}/mo.`
+            `Live AWS Execution Succeeded: ${confirmModal.title} on AWS (${confirmModal.resource.name}).` +
+              (confirmModal.savingsUsd !== null
+                ? ` Immediate savings: ${formatCurrency(confirmModal.savingsUsd, currency, 2)}/mo.`
+                : "")
           );
           onResourceAction?.();
         }
@@ -514,10 +516,14 @@ export function FinOpsResourcesView({
     return true;
   });
 
-  const totalCost = resources.reduce((acc, r) => acc + r.monthly_usd, 0);
-  const avgUtil = Math.round(
-    resources.reduce((acc, r) => acc + r.utilization_pct, 0) / Math.max(1, resources.length)
-  );
+  /* Only resources the bill itemises have a cost, and only measured ones a
+     utilisation. Averaging nulls as zero would report an idle fleet. */
+  const pricedCount = resources.filter((r) => r.monthly_usd !== null).length;
+  const totalCost = resources.reduce((acc, r) => acc + (r.monthly_usd ?? 0), 0);
+  const measured = resources.filter((r) => r.utilization_pct !== null);
+  const avgUtil = measured.length
+    ? Math.round(measured.reduce((acc, r) => acc + (r.utilization_pct ?? 0), 0) / measured.length)
+    : null;
   const idleCount = resources.filter((r) => r.status === "idle" || r.status === "overprovisioned").length;
 
   const handleAction = (res: CloudResource, actionName: string) => {
@@ -581,18 +587,26 @@ export function FinOpsResourcesView({
             {formatCurrency(totalCost, currency, 0)}
           </div>
           <div className="mt-1 text-[11.5px] text-ink-2">
-            Direct infrastructure charges
+            {pricedCount === resources.length
+              ? "Direct infrastructure charges"
+              : `${pricedCount} of ${resources.length} resources itemised on the bill`}
           </div>
         </div>
 
         <div className="rounded-2xl border border-line bg-surface p-5 shadow-xs">
           <div className="text-[12.5px] font-medium text-ink-3">Average Resource Utilization</div>
           <div className="mt-1.5 flex items-baseline gap-2">
-            <span className="font-mono text-[26px] font-bold text-ink">{avgUtil}%</span>
-            <span className="text-[12px] text-amber-500 font-medium">Headroom: {100 - avgUtil}%</span>
+            <span className="font-mono text-[26px] font-bold text-ink">
+              {avgUtil === null ? "—" : `${avgUtil}%`}
+            </span>
+            {avgUtil !== null && (
+              <span className="text-[12px] text-amber-500 font-medium">Headroom: {100 - avgUtil}%</span>
+            )}
           </div>
           <div className="mt-1 text-[11.5px] text-ink-2">
-            CPU & memory metrics across nodes
+            {avgUtil === null
+              ? "Not measured for this account yet"
+              : `CPU & memory metrics across ${measured.length} resources`}
           </div>
         </div>
 
@@ -737,30 +751,40 @@ export function FinOpsResourcesView({
                     </td>
 
                     <td className="px-4 py-4">
-                      <div className="flex items-center gap-2">
-                        <div className="h-1.5 w-16 overflow-hidden rounded-full bg-sunk">
-                          <div
-                            className={`h-full ${
-                              res.utilization_pct < 25
-                                ? "bg-amber-500"
-                                : res.utilization_pct > 80
-                                ? "bg-red-500"
-                                : "bg-emerald-500"
-                            }`}
-                            style={{ width: `${res.utilization_pct}%` }}
-                          />
+                      {res.utilization_pct === null ? (
+                        <span className="font-mono text-[11.5px] text-ink-3" title="Not measured">—</span>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-sunk">
+                            <div
+                              className={`h-full ${
+                                res.utilization_pct < 25
+                                  ? "bg-amber-500"
+                                  : res.utilization_pct > 80
+                                  ? "bg-red-500"
+                                  : "bg-emerald-500"
+                              }`}
+                              style={{ width: `${res.utilization_pct}%` }}
+                            />
+                          </div>
+                          <span className="font-mono text-[11.5px] text-ink">
+                            {res.utilization_pct}%
+                          </span>
                         </div>
-                        <span className="font-mono text-[11.5px] text-ink">
-                          {res.utilization_pct}%
-                        </span>
-                      </div>
+                      )}
                     </td>
 
                     <td className="px-4 py-4 text-right">
-                      <span className="font-mono font-bold text-ink">
-                        {formatCurrency(res.monthly_usd, currency, 2)}
-                      </span>
-                      <div className="text-[10.5px] text-ink-3">/ month</div>
+                      {res.monthly_usd === null ? (
+                        <span className="font-mono text-ink-3" title="Not itemised on the bill">—</span>
+                      ) : (
+                        <>
+                          <span className="font-mono font-bold text-ink">
+                            {formatCurrency(res.monthly_usd, currency, 2)}
+                          </span>
+                          <div className="text-[10.5px] text-ink-3">/ month</div>
+                        </>
+                      )}
                     </td>
 
                     <td className="px-4 py-4">
@@ -821,7 +845,9 @@ export function FinOpsResourcesView({
                                     "stop_instance",
                                     "Stop EC2 Instance",
                                     `aws ec2 stop-instances --instance-ids ${res.id} --region ${res.region}`,
-                                    Math.round(res.monthly_usd * 0.75 * 100) / 100
+                                    // Stopping frees compute but not storage; the
+                                    // split is not on the bill, so no figure.
+                                    null
                                   )
                                 }
                                 className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11.5px] font-semibold text-amber-500 hover:bg-amber-500/20 transition-colors"
@@ -934,12 +960,14 @@ export function FinOpsResourcesView({
                   </span>
                 </div>
               )}
-              <div className="flex items-center justify-between border-t border-line/60 pt-2 text-[12.5px]">
-                <span className="font-medium text-ink-2">Immediate Monthly Savings:</span>
-                <span className="font-mono font-bold text-emerald-500">
-                  +{formatCurrency(confirmModal.savingsUsd, currency, 2)}/mo
-                </span>
-              </div>
+              {confirmModal.savingsUsd !== null && (
+                <div className="flex items-center justify-between border-t border-line/60 pt-2 text-[12.5px]">
+                  <span className="font-medium text-ink-2">Immediate Monthly Savings:</span>
+                  <span className="font-mono font-bold text-emerald-500">
+                    +{formatCurrency(confirmModal.savingsUsd, currency, 2)}/mo
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Cloud CLI Command Box */}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { Icon } from "@iconify/react";
 import { api } from "@/lib/api";
@@ -21,8 +21,48 @@ export default function ConnectAzurePage() {
   const [copiedCmd2, setCopiedCmd2] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const cmd1 = 'az ad sp create-for-rbac -n "whichcloud"';
-  const cmd2 = `az role assignment create --assignee <SERVICE_PRINCIPAL_APP_ID> \\\n  --role Reader \\\n  --scope "/subscriptions/<SUBSCRIPTION_ID>"`;
+  const [pasted, setPasted] = useState("");
+  const [setupProblem, setSetupProblem] = useState("");
+
+  /* Reader on its own reads resource names and nothing else from Cost
+     Management -- verification answers 403 without the second role. The
+     page used to grant only Reader, so following it exactly could not work. */
+  const cmd1 = `az ad sp create-for-rbac -n "whichcloud" \\\n  --role Reader \\\n  --scopes "/subscriptions/<SUBSCRIPTION_ID>"`;
+  const cmd2 = `az role assignment create --assignee <appId> \\\n  --role "Cost Management Reader" \\\n  --scope "/subscriptions/<SUBSCRIPTION_ID>"`;
+
+  // Ask before anyone creates a service principal whether this deployment
+  // can hold its secret at all.
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const token = await getToken();
+        if (!token) return;
+        const res = await api.connectionSetup("azure", {}, token);
+        if (mounted) setSetupProblem(res.identity_problem ?? "");
+      } catch {
+        // Not knowing is not a reason to block; verify will say.
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [getToken]);
+
+  /* `az ad sp create-for-rbac` prints JSON with appId, password and tenant.
+     Accepting it whole saves three copy-pastes and the commonest mistake:
+     the appId pasted into the secret field. */
+  const applyPasted = (text: string) => {
+    setPasted(text);
+    try {
+      const parsed = JSON.parse(text) as Record<string, string>;
+      if (parsed.tenant) setTenantId(parsed.tenant);
+      if (parsed.appId) setAppId(parsed.appId);
+      if (parsed.password) setPassword(parsed.password);
+    } catch {
+      // Not JSON (yet) -- the fields below still work on their own.
+    }
+  };
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,10 +82,10 @@ export default function ConnectAzurePage() {
     try {
       const token = await getToken();
       const res = await api.connectionVerify("azure", {
-        tenant_id: tenantId,
-        app_id: appId,
-        client_secret: password,
-        subscription_id: subscriptionId,
+        tenant_id: tenantId.trim(),
+        client_id: appId.trim(),
+        client_secret: password.trim(),
+        subscription_id: subscriptionId.trim(),
       }, token ?? undefined);
 
       if (res.ok) {
@@ -55,7 +95,7 @@ export default function ConnectAzurePage() {
           provider: "azure",
           id: accId,
           name: `Azure subscription (${accId})`,
-          region: "eastus",
+          region: "",
         });
         router.push(
           `/finops?provider=azure&account_id=${encodeURIComponent(accId)}`
@@ -158,7 +198,7 @@ export default function ConnectAzurePage() {
             >
               {copiedCmd1 ? <span className="text-[11px] font-mono text-emerald-500">Copied!</span> : <Icon icon="mdi:content-copy" className="h-4 w-4" />}
             </button>
-            <code className="block font-mono text-[13.5px] text-ink">{cmd1}</code>
+            <pre className="overflow-x-auto font-mono text-[13px] text-ink">{cmd1}</pre>
           </div>
 
           <p className="mt-4 text-[13.5px] text-ink-2">
@@ -179,7 +219,7 @@ export default function ConnectAzurePage() {
         <div className="mt-8">
           <h3 className="text-[18px] font-semibold text-ink">Assign Permissions</h3>
           <p className="mt-1 text-[14px] text-ink-2">
-            Next, assign <code className="rounded bg-sunk px-1.5 py-0.5 font-mono text-[12px] text-ink">Reader</code> permissions to the subscription:
+            Next, let it read cost data. <code className="rounded bg-sunk px-1.5 py-0.5 font-mono text-[12px] text-ink">Reader</code> (step 1) covers resource names; costs need <code className="rounded bg-sunk px-1.5 py-0.5 font-mono text-[12px] text-ink">Cost Management Reader</code> as well:
           </p>
 
           <div className="relative mt-3 rounded-xl border border-line bg-canvas p-4">
@@ -203,6 +243,15 @@ export default function ConnectAzurePage() {
           <p className="text-[14px] text-ink-2">
             Click the <strong>Add Credentials</strong> button below, and add the tenant ID, service principal app ID, and password previously generated.
           </p>
+          <p className="mt-2 text-[13px] text-ink-3">
+            The client secret is the one credential WhichCloud stores. It is encrypted at rest and never sent back to your browser; delete the service principal to revoke it.
+          </p>
+
+          {setupProblem && (
+            <div className="mt-4 rounded-lg border border-caution/40 bg-caution-wash p-3 text-[13.5px] text-caution">
+              {setupProblem}
+            </div>
+          )}
 
           <button
             type="button"
@@ -231,6 +280,19 @@ export default function ConnectAzurePage() {
             </div>
 
             <form onSubmit={handleVerify} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-[13px] font-medium text-ink-2">
+                  Paste the <code className="font-mono">az</code> output (optional)
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder='{ "appId": "…", "password": "…", "tenant": "…" }'
+                  value={pasted}
+                  onChange={(e) => applyPasted(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3.5 py-2 font-mono text-[12.5px] text-ink placeholder:text-ink-3 outline-none focus:border-accent"
+                />
+              </div>
+
               <div>
                 <label className="block text-[13px] font-medium text-ink-2">
                   Tenant ID (Directory ID)
@@ -276,7 +338,7 @@ export default function ConnectAzurePage() {
                 </label>
                 <input
                   type="text"
-                  placeholder="sub-azure-prod-01"
+                  placeholder="00000000-0000-0000-0000-000000000000"
                   value={subscriptionId}
                   onChange={(e) => setSubscriptionId(e.target.value)}
                   className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3.5 py-2 font-mono text-[13px] text-ink placeholder:text-ink-3 outline-none focus:border-accent"

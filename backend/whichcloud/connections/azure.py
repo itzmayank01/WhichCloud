@@ -128,7 +128,13 @@ def _credentials(credentials: dict) -> tuple[str, str, str, str]:
         credentials.get("tenant_id") or credentials.get("tenant") or ""
     ).strip()
     client_id = str(
-        credentials.get("client_id") or credentials.get("appId") or ""
+        credentials.get("client_id")
+        or credentials.get("appId")
+        # The connect page's own form sends this spelling; it was the one
+        # name not read, so every connection made through the page failed
+        # with "Missing appId" however carefully it was filled in.
+        or credentials.get("app_id")
+        or ""
     ).strip()
     secret = str(
         credentials.get("client_secret") or credentials.get("password") or ""
@@ -318,12 +324,38 @@ def verify(credentials: dict) -> VerifyResult:
 
 # ----------------------------------------------------------------- costs
 
-#: Daily cost by service, region and resource type, in the account's own
-#: billing currency. `ActualCost` rather than `AmortizedCost` so a
-#: reservation's up-front charge lands on the day it was billed -- the
-#: amortised view is fetched separately below, because Azure will not
-#: return both in one query.
-def _query_body(start: date, end: date, metric: str) -> dict:
+#: Cost Management names its USD column `CostUSD`. `Cost` is in the
+#: subscription's BILLING currency -- rupees for an Indian pay-as-you-go
+#: subscription -- and every reader downstream treats these figures as
+#: dollars. So USD is asked for alongside, and used whenever Azure gives it.
+_COST = "Cost"
+_COST_USD = "CostUSD"
+
+
+class _QueryRefused(PermissionError):
+    """A Cost Management refusal, with the status kept so a 400 about a
+    column can be told apart from a 403 about a role."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+#: Daily cost by service and region. `ActualCost` rather than
+#: `AmortizedCost` so a reservation's up-front charge lands on the day it
+#: was billed -- the amortised view is fetched separately below, because
+#: Azure will not return both in one query.
+def _query_body(
+    start: date,
+    end: date,
+    metric: str,
+    usd: bool = True,
+    grouping: list[str] | None = None,
+    granularity: str = "Daily",
+) -> dict:
+    aggregation = {"totalCost": {"name": _COST, "function": "Sum"}}
+    if usd:
+        aggregation["totalCostUSD"] = {"name": _COST_USD, "function": "Sum"}
     return {
         "type": metric,
         "timeframe": "Custom",
@@ -332,11 +364,11 @@ def _query_body(start: date, end: date, metric: str) -> dict:
             "to": end.isoformat() + "T23:59:59+00:00",
         },
         "dataset": {
-            "granularity": "Daily",
-            "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}},
+            "granularity": granularity,
+            "aggregation": aggregation,
             "grouping": [
-                {"type": "Dimension", "name": "ServiceName"},
-                {"type": "Dimension", "name": "ResourceLocation"},
+                {"type": "Dimension", "name": name}
+                for name in (grouping or ["ServiceName", "ResourceLocation"])
             ],
         },
     }
@@ -370,27 +402,76 @@ def _usage_date(raw) -> date | None:
         return None
 
 
+#: Cost Management pages at 5,000 rows. Six months of daily rows by
+#: service and region passes that for any real subscription, and reading
+#: only the first page reported a fraction of the bill as all of it.
+_MAX_PAGES = 40
+
+
 def _post_query(token: str, subscription: str, body: dict) -> dict:
+    """Every page of one query, merged into a single response."""
     url = (
         f"{MANAGEMENT}/subscriptions/{subscription}"
         "/providers/Microsoft.CostManagement/query"
     )
-    response = httpx.post(
-        url,
-        headers={"Authorization": f"Bearer {token}"},
-        params={"api-version": "2023-03-01"},
-        json=body,
-        timeout=_TIMEOUT,
-    )
-    if response.status_code >= 400:
-        raise PermissionError(_explain(response, subscription))
-    return response.json()
+    params: dict | None = {"api-version": "2023-03-01"}
+    merged: dict | None = None
+    for _ in range(_MAX_PAGES):
+        response = httpx.post(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            params=params,
+            json=body,
+            timeout=_TIMEOUT,
+        )
+        if response.status_code >= 400:
+            raise _QueryRefused(_explain(response, subscription), response.status_code)
+        page = response.json()
+        if merged is None:
+            merged = page
+        else:
+            merged.setdefault("properties", {}).setdefault("rows", []).extend(
+                (page.get("properties") or {}).get("rows") or []
+            )
+        next_link = (page.get("properties") or {}).get("nextLink")
+        if not next_link:
+            break
+        # The link carries its own api-version and skip token.
+        url, params = next_link, None
+    return merged or {}
 
 
-def _query_costs(
-    token: str, subscription: str, start: date, end: date
-) -> Iterator[BillingFact]:
-    """Daily facts, with amortised cost filled from a second query.
+def _query_usd(token: str, subscription: str, body_for) -> tuple[list[dict], str]:
+    """Rows from a query, and the currency their `amount` is in.
+
+    `body_for(usd)` builds the body. USD is asked for first; some account
+    types (older EA enrolments) refuse the `CostUSD` column with a 400, and
+    for those the billing-currency figure is returned with its currency
+    named rather than relabelled as dollars.
+    """
+    try:
+        rows = list(_rows(_post_query(token, subscription, body_for(True))))
+        usd = True
+    except _QueryRefused as exc:
+        if exc.status != 400:
+            raise
+        rows = list(_rows(_post_query(token, subscription, body_for(False))))
+        usd = False
+
+    currency = "USD"
+    for row in rows:
+        if usd and _COST_USD in row:
+            row["amount"] = _decimal(row.get(_COST_USD))
+        else:
+            row["amount"] = _decimal(row.get(_COST))
+            currency = str(row.get("Currency") or currency)
+    return rows, currency
+
+
+def query_costs(
+    token: str, subscription: str, start: date, end: date, amortised: bool = True
+) -> tuple[list[BillingFact], str]:
+    """Daily facts over a window, and the currency they are in.
 
     Azure exposes ActualCost and AmortizedCost as separate query types, so
     a reservation shows as one large charge under the first and as a daily
@@ -398,51 +479,91 @@ def _query_costs(
     different questions -- so both are asked, and the amortised figures are
     joined back on (day, service, region).
     """
-    actual = _post_query(token, subscription, _query_body(start, end, "ActualCost"))
+    actual, currency = _query_usd(
+        token, subscription,
+        lambda usd: _query_body(start, end, "ActualCost", usd=usd),
+    )
 
-    amortised: dict[tuple, Decimal] = {}
-    try:
-        payload = _post_query(
-            token, subscription, _query_body(start, end, "AmortizedCost")
-        )
-        for row in _rows(payload):
-            when = _usage_date(row.get("UsageDate"))
-            if when is None:
-                continue
-            key = (
-                when,
-                str(row.get("ServiceName") or ""),
-                str(row.get("ResourceLocation") or ""),
+    amortised_by_key: dict[tuple, Decimal] = {}
+    if amortised:
+        try:
+            rows, amortised_currency = _query_usd(
+                token, subscription,
+                lambda usd: _query_body(start, end, "AmortizedCost", usd=usd),
             )
-            amortised[key] = amortised.get(key, Decimal(0)) + _decimal(row.get("Cost"))
-    except (PermissionError, httpx.HTTPError):
-        # Not fatal. Without it `BillingFact.__post_init__` copies
-        # unblended into amortised, which is the right answer for every
-        # line that is not a reservation, and an honest approximation for
-        # the ones that are -- better than failing the whole sync.
-        amortised = {}
+            if amortised_currency == currency:
+                for row in rows:
+                    when = _usage_date(row.get("UsageDate"))
+                    if when is None:
+                        continue
+                    key = (
+                        when,
+                        str(row.get("ServiceName") or ""),
+                        str(row.get("ResourceLocation") or ""),
+                    )
+                    amortised_by_key[key] = amortised_by_key.get(key, Decimal(0)) + row["amount"]
+        except (PermissionError, httpx.HTTPError):
+            # Not fatal. Without it `BillingFact.__post_init__` copies
+            # unblended into amortised, which is the right answer for every
+            # line that is not a reservation, and an honest approximation for
+            # the ones that are -- better than failing the whole sync.
+            amortised_by_key = {}
 
-    for row in _rows(actual):
+    facts: list[BillingFact] = []
+    for row in actual:
         when = _usage_date(row.get("UsageDate"))
         if when is None:
             continue
         service = str(row.get("ServiceName") or "")
         region = str(row.get("ResourceLocation") or "")
-        cost = _decimal(row.get("Cost"))
-        yield BillingFact(
+        cost = row["amount"]
+        facts.append(BillingFact(
             usage_date=when,
             service=service,
             region=region,
             account_id=subscription,
             unblended_usd=cost,
-            amortized_usd=amortised.get((when, service, region), cost),
+            amortized_usd=amortised_by_key.get((when, service, region), cost),
             blended_usd=cost,
             # Azure reports reservation and savings-plan purchases as
             # ordinary lines under ActualCost; there is no per-line
             # purchase-type dimension in this query, so claiming one would
             # be inventing it.
             purchase_type="on_demand",
-        )
+        ))
+    return facts, currency
+
+
+def resource_costs(
+    token: str, subscription: str, start: date, end: date
+) -> tuple[dict[str, Decimal], str]:
+    """What each resource cost over a window, keyed by lower-cased id.
+
+    This is what lets a finding say "this unattached disk cost $14.20 last
+    month" off the bill rather than at a list price for a region and tier
+    it might not be in. Resource ids are case-insensitive in Azure and the
+    two APIs do not agree on case, hence the lower().
+    """
+    rows, currency = _query_usd(
+        token, subscription,
+        lambda usd: _query_body(
+            start, end, "ActualCost", usd=usd,
+            grouping=["ResourceId"], granularity="None",
+        ),
+    )
+    costs: dict[str, Decimal] = {}
+    for row in rows:
+        resource_id = str(row.get("ResourceId") or "").lower()
+        if resource_id:
+            costs[resource_id] = costs.get(resource_id, Decimal(0)) + row["amount"]
+    return costs, currency
+
+
+def _query_costs(
+    token: str, subscription: str, start: date, end: date
+) -> Iterator[BillingFact]:
+    facts, _currency = query_costs(token, subscription, start, end)
+    yield from facts
 
 
 def fetch(

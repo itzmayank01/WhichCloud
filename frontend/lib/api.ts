@@ -1401,6 +1401,9 @@ export type ConnectionSetup = {
    *  Five faults with five different fixes; the page used to name one of
    *  them and hedge. */
   identity_problem?: string;
+  /** GCP only: the service account the customer grants access to. Comes
+   *  from the deployment's own credentials -- never a hard-coded address. */
+  service_account_email?: string;
   existing_connection?: {
     account_id: string;
     role_arn: string;
@@ -1482,6 +1485,14 @@ export type FinOpsLiveResponse = {
     synced_at: string;
     status: string;
     resource_count: number;
+    /** USD unless the provider could not give a USD figure. */
+    currency?: string;
+    /** AWS: Cost Explorer could not be read, so spend shows as zero. */
+    cost_error?: string;
+    /** Azure: the inventory could not be read; costs are still real. */
+    inventory_error?: string;
+    /** GCP: projects skipped for want of Viewer, and why. */
+    inventory_skipped?: Record<string, string>;
   };
   summary: {
     total_monthly_usd: number;
