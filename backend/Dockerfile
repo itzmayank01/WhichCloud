@@ -57,6 +57,17 @@ RUN pip install --no-cache-dir -e .
 COPY backend/ .
 COPY knowledge-base /knowledge-base
 
+# terraform/ is the same story as knowledge-base above, and it was missing.
+# iac_engine.py resolves the module tree as
+# `os.path.dirname(__file__)/../../terraform`, which is /terraform once this
+# file lives at /app/whichcloud/iac_engine.py -- and nothing was ever copied
+# there. Every deployed build has served "No Terraform files found" and a
+# 22-byte empty ZIP from /api/iac/terraform/*, while the same endpoints
+# worked on any machine with the repo checked out. The /environments page
+# offers that download as its takeaway, so it was the one part of the page
+# that could not do what it said.
+COPY terraform /terraform
+
 # Unbuffered, or nothing written to stdout appears in the platform's log
 # viewer until the process exits -- which for a server is never.
 ENV PYTHONUNBUFFERED=1

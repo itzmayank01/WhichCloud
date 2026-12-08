@@ -541,8 +541,14 @@ def generate_terraform_zip(env_name: str) -> bytes:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # Add environment files
         if os.path.exists(env_dir):
-            for root, _, files in os.walk(env_dir):
+            for root, dirs, files in os.walk(env_dir):
+                # Never ship a local .terraform/ cache or state: it is one
+                # machine's resolved providers, and it is the first thing
+                # that breaks for whoever unzips this somewhere else.
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
                 for f in files:
+                    if f.startswith("."):
+                        continue
                     full_p = os.path.join(root, f)
                     rel_p = os.path.relpath(full_p, base_dir)
                     zf.write(full_p, arcname=rel_p)
@@ -568,7 +574,7 @@ def get_terraform_files_dict(env_name: str) -> Dict[str, str]:
     if os.path.exists(env_dir):
         for f in os.listdir(env_dir):
             p = os.path.join(env_dir, f)
-            if os.path.isfile(p):
+            if os.path.isfile(p) and not f.startswith("."):
                 try:
                     with open(p, "r", encoding="utf-8") as fp:
                         files_map[f] = fp.read()
