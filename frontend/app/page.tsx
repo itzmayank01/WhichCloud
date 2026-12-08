@@ -8,6 +8,7 @@ import { CountUp } from "@/components/landing/CountUp";
 import { AskDemoSection } from "@/components/landing/AskDemoSection";
 import { PipelineSection } from "@/components/landing/PipelineSection";
 import { HeroFreshness } from "@/components/landing/HeroFreshness";
+import { HeroPrompt } from "@/components/landing/HeroPrompt";
 import { HeroShowcaseSection } from "@/components/landing/HeroShowcaseSection";
 import { ShimmerBlock } from "@/components/ui/ShimmerBlock";
 import { AskBadge, ChartBadge } from "@/components/landing/Badges";
@@ -180,16 +181,23 @@ export default function Home() {
           AWS, Azure and Google, with the optimizations that lower the bill.
         </p>
 
-        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+        {/* The sentence the line above asks for, with somewhere to put it.
+            This was two links, and the one that said "Price my app" landed
+            on a form of six dropdowns -- so the first thing the product did
+            with a promise of one sentence was ask for something else. */}
+        <HeroPrompt />
+
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
           <Link
             href="/estimate"
-            className="rounded-lg bg-accent px-5 py-2.5 text-[15px] font-medium text-canvas transition-all hover:opacity-90 active:scale-[.98]"
+            className="text-[14px] font-medium text-ink-2 underline-offset-4 transition-colors hover:text-ink hover:underline"
           >
-            Price my app
+            Or set the details yourself
           </Link>
+          <span className="text-ink-3">·</span>
           <Link
             href="/prices"
-            className="rounded-lg border border-line-strong bg-surface px-5 py-2.5 text-[15px] font-medium text-ink transition-colors hover:bg-sunk active:bg-line"
+            className="text-[14px] font-medium text-ink-2 underline-offset-4 transition-colors hover:text-ink hover:underline"
           >
             Browse prices
           </Link>

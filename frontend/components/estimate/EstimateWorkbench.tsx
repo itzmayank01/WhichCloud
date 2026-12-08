@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { PricedDiagram } from "@/components/PricedDiagram";
 import { API_BASE, money, postJson, type Option, type Recommendation } from "@/lib/api";
 
@@ -118,9 +119,20 @@ function NumberInput({
 }
 
 export function EstimateWorkbench() {
-  const [mode, setMode] = useState<"form" | "describe">("form");
+  /* Arriving from the hero. The landing page takes the sentence, so this
+     page has to open on it -- otherwise the reader types a description,
+     presses Price it, and lands on a form of dropdowns with their sentence
+     nowhere in sight. `run=1` means price it on arrival; without it the
+     text is prefilled and left for them to submit. */
+  const searchParams = useSearchParams();
+  const handedDescription = searchParams.get("describe")?.trim() ?? "";
+  const runOnArrival = searchParams.get("run") === "1" && handedDescription !== "";
+
+  const [mode, setMode] = useState<"form" | "describe">(
+    handedDescription ? "describe" : "form",
+  );
   const [form, setForm] = useState<Form>(DEFAULTS);
-  const [description, setDescription] = useState("");
+  const [description, setDescription] = useState(handedDescription);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Recommendation | null>(null);
@@ -128,9 +140,45 @@ export function EstimateWorkbench() {
   const [active, setActive] = useState(1);
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
+  /* Where the answer appears. The result renders below the input card, and
+     on a laptop the card alone fills the viewport -- so pressing "Price it"
+     left the page looking completely unchanged while the real answer sat
+     off-screen. The button said "Pricing…" for a second and then went back
+     to "Price it", which reads as "it tried and gave up". The first thing
+     anyone did was press it again. */
+  const resultRef = useRef<HTMLDivElement | null>(null);
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
+
+  /* Price the handed-in sentence once, on arrival.
+     Keyed on the sentence itself rather than a bare mount, so a second
+     visit with a different description runs again while React Strict Mode's
+     double-invoke in development does not. `run()` aborts any in-flight
+     request anyway, so a duplicate would be harmless, just wasteful of a
+     metered LLM call. */
+  const autoRanFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!runOnArrival) return;
+    if (autoRanFor.current === handedDescription) return;
+    autoRanFor.current = handedDescription;
+    void run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runOnArrival, handedDescription]);
+
+  /* `start` rather than `center` keeps the three option tabs at the top of
+     the view, which is where the choice is actually made. Honours
+     prefers-reduced-motion: an instant jump still lands in the right place,
+     and the animation is the part that causes trouble. */
+  function scrollToResult() {
+    const reduceMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    resultRef.current?.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "start",
+    });
+  }
 
   async function run() {
     if (mode === "describe" && !description.trim()) {
@@ -151,6 +199,12 @@ export function EstimateWorkbench() {
     setError(null);
     setResult(null);
     setGeneratedFor(null);
+    /* Move to the answer as soon as it is asked for, not when it arrives.
+       The skeleton below renders while `busy`, so there is something at the
+       destination the whole time: the reader watches the shape they asked
+       for fill in, instead of staring at the form wondering whether the
+       click registered. */
+    requestAnimationFrame(() => scrollToResult());
     try {
       const [path, body] =
         mode === "describe"
@@ -306,9 +360,52 @@ export function EstimateWorkbench() {
         </div>
       </div>
 
+      {/* ── waiting ──
+          Stands in for the result at the same place on the page, so the
+          scroll above has somewhere to land and the shape of the answer is
+          visible before the answer is. Marked aria-busy and given a live
+          status line, because a screen reader otherwise gets nothing at all
+          from a click that takes several seconds. */}
+      {busy && (
+        <div
+          ref={resultRef}
+          data-testid="estimate-skeleton"
+          aria-busy="true"
+          className="flex flex-col gap-5 scroll-mt-6"
+        >
+          <p role="status" className="font-mono text-xs text-ink-3">
+            Pricing three architectures against live provider rates…
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="animate-pulse rounded-xl border border-line bg-surface p-4"
+                style={{ animationDelay: `${i * 120}ms` }}
+              >
+                <div className="h-3 w-20 rounded bg-ink-3/15" />
+                <div className="mt-3 h-6 w-24 rounded bg-ink-3/20" />
+                <div className="mt-2.5 h-2.5 w-32 rounded bg-ink-3/10" />
+              </div>
+            ))}
+          </div>
+          <div className="animate-pulse rounded-xl border border-line bg-surface p-6">
+            <div className="h-3 w-28 rounded bg-ink-3/15" />
+            <div className="mt-5 grid gap-3 sm:grid-cols-4">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="space-y-2.5">
+                  <div className="h-16 rounded-lg bg-ink-3/10" />
+                  <div className="h-2.5 w-3/4 rounded bg-ink-3/10" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── result ── */}
       {result && option && (
-        <div className="flex flex-col gap-5">
+        <div ref={resultRef} className="flex flex-col gap-5 scroll-mt-6">
           {generatedFor && (
             <div data-testid="generated-for-stamp" className="font-mono text-xs text-ink-3">
               Generated for: {generatedFor.label.slice(0, 60)}

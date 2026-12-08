@@ -1,4 +1,6 @@
+import { Suspense } from "react";
 import { EstimateWorkbench } from "@/components/estimate/EstimateWorkbench";
+import { ShimmerBlock } from "@/components/ui/ShimmerBlock";
 
 export const metadata = {
   title: "Price your app | WhichCloud",
@@ -18,8 +20,16 @@ export default function EstimatePage() {
         provider rates.
       </p>
 
+      {/* The workbench reads ?describe= so the hero can hand it a sentence.
+          useSearchParams on a statically prerendered route must sit inside
+          a Suspense boundary or the production build fails outright
+          ("Missing Suspense boundary with useSearchParams") -- and keeping
+          it static matters here, since this page is prerendered and served
+          before the backend is even awake. Same pattern as /finops. */}
       <div className="mt-10">
-        <EstimateWorkbench />
+        <Suspense fallback={<ShimmerBlock height={420} />}>
+          <EstimateWorkbench />
+        </Suspense>
       </div>
     </div>
   );
