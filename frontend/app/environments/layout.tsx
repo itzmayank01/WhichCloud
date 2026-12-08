@@ -5,8 +5,9 @@
    read "WhichCloud: know what it costs before you build it" and a shared
    link to it described the landing page instead. */
 export const metadata = {
-  title: "Multi-environment IaC | WhichCloud",
-  description: "Promote one Terraform project through dev and prod, with the differences between them made explicit.",
+  title: "What dev, staging and production cost | WhichCloud",
+  description:
+    "An estimate prices one environment; you have to run three. A complete AWS stack costed across dev, staging and production, which cuts are safe below production, and the Terraform that builds all three.",
 };
 
 export default function EnvironmentsLayout({ children }: LayoutProps<"/environments">) {

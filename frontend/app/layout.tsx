@@ -241,8 +241,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 href="/environments"
                 className="flex items-center gap-1.5 whitespace-nowrap rounded-sm font-medium text-ink-2 transition-colors hover:text-ink"
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Multi-Env IaC
+                Environments
               </Link>
             </nav>
 

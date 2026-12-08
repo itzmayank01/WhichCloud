@@ -332,11 +332,43 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     expect(failedRequests).toEqual([]);
   });
 
-  test("Environments (/environments) tabs, Terraform preview & drift detection", async ({ page }) => {
+  test("Environments (/environments) three-environment cost, schedule saving & Terraform preview", async ({
+    page,
+  }) => {
     const { consoleErrors, failedRequests } = trackPageHealth(page);
     await page.goto("/environments", { waitUntil: "load" });
 
-    await expect(page.locator("body")).toContainText(/dev/i);
+    // All three environments, in promotion order rather than API order.
+    const stages = page.getByRole("button", { name: /Development|Staging|Production/ });
+    await expect(stages.first()).toBeVisible();
+
+    // The page's whole claim is the sum an estimate leaves out, so the
+    // totals line has to be there and has to be a number.
+    await expect(page.locator("body")).toContainText(/All three, per month/i);
+    await expect(page.locator("body")).toContainText(/\$[\d,]+/);
+
+    // The schedule calculator is the one interactive thing here: moving it
+    // to "always on" has to take the saving to nothing, not to "-$0.00".
+    const saving = page.getByText(/nothing to save/i);
+    await expect(saving).toHaveCount(0);
+    await page.getByRole("button", { name: /Always on/i }).click();
+    await expect(saving.first()).toBeVisible();
+
+    // Terraform preview follows the selected environment.
+    await page.getByRole("button", { name: "prod", exact: true }).click();
+    await expect(page.locator("body")).toContainText("terraform/environments/prod/");
+    await expect(page.locator("pre")).toContainText(/environment\s+= "prod"/);
+
+    /* Regression guard. This page used to be a submitted assignment wrapped
+       around invented infrastructure: a roll number in the corner, live VPC
+       ids and RDS endpoints for resources that do not exist, DORA metrics
+       belonging to nobody, and Apply / Rollback / Detect Drift buttons that
+       wrote confident logs about a cloud account no one had connected. None
+       of it may come back without a real connected account behind it. */
+    await expect(page.locator("body")).not.toContainText(/Roll \/ SAP|Project ID: P74/i);
+    await expect(page.locator("body")).not.toContainText(/Active Cloud Resources/i);
+    await expect(page.getByRole("button", { name: /Terraform Apply|Rollback|Inject /i })).toHaveCount(0);
+
     await page.screenshot({ path: path.join(QA_DIR, "environments-desktop.png"), fullPage: false });
 
     expect(consoleErrors).toEqual([]);
