@@ -418,6 +418,10 @@ class ExtractionMeta:
     #: Every shape that cleared the bar, strongest first. Length > 1 is
     #: what makes `archetype` COMPOSITE.
     archetype_candidates: list[dict] = field(default_factory=list)
+    #: The known shape the model rated highest, whether or not it cleared
+    #: the bar. Never used to price -- only to say "it reads most like X"
+    #: and offer X first when the reader is asked to choose.
+    archetype_guess: str = ""
     composite_of: list[str] = field(default_factory=list)
     #: True when a provider OTHER than the pinned primary answered.
     #: Different models produce different Constraints, so a plan read by
@@ -624,6 +628,12 @@ def _to_constraints(payload: Extraction) -> tuple[Constraints, ExtractionMeta]:
             passing.append((name, confidence, spans))
 
     passing.sort(key=lambda t: t[1], reverse=True)
+    known = sorted(
+        ((float(c.confidence or 0.0), (c.name or "").strip().lower()) for c in payload.archetypes
+         if (c.name or "").strip().lower() in ARCHETYPES),
+        reverse=True,
+    )
+    meta.archetype_guess = known[0][1] if known else ""
     meta.archetype_candidates = [
         {"name": n, "confidence": c, "spans": s} for n, c, s in passing
     ]

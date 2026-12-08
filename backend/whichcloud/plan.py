@@ -359,6 +359,8 @@ class Plan:
     extraction_failover_note: str = ""
     #: Why the archetype was believed or refused, in words.
     archetype_evidence_verdict: str = ""
+    #: See ExtractionMeta.archetype_guess. Display only.
+    archetype_guess: str = ""
     #: When archetype_state is COMPOSITE: the shapes that both cleared
     #: the bar. Costing one and presenting it as the whole would be the
     #: confident wrong answer this engine exists to refuse.
@@ -1267,6 +1269,7 @@ def _attach_extraction_meta(plan: Plan, meta: llm_extract.ExtractionMeta) -> Non
     plan.extraction_failover = meta.failover
     plan.extraction_failover_note = meta.failover_note
     plan.archetype_evidence_verdict = meta.evidence_verdict
+    plan.archetype_guess = getattr(meta, "archetype_guess", "") or ""
     plan.composite_of = list(meta.composite_of)
     plan.extraction_spans = dict(meta.spans)
 

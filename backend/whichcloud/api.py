@@ -2223,6 +2223,47 @@ def _withheld_detail(plan) -> str:
     return note or reason or "This workload could not be priced."
 
 
+#: Words that mean most of the bill will be bandwidth. None of the shapes
+#: prices CDN egress or transcoding, so choosing one for such a workload
+#: needs that said rather than discovered on the first invoice.
+_BANDWIDTH_HEAVY = ("video", "stream", "media", "ott", "live broadcast", "podcast")
+
+
+def _unknown_refusal(plan, description: str) -> tuple[str, list[dict]]:
+    """The refusal for a description no shape could be read from, in words
+    a person can act on, and the shapes to choose from.
+
+    It used to read "Could not classify the workload: confidence 1.00, 0
+    supporting span(s)" -- the model's certainty that it could NOT tell,
+    printed as if it were certainty about the answer -- with no way on but
+    rewording and hoping. The API has always accepted the shape as a
+    choice; this hands the reader that choice, the model's best guess first.
+    """
+    from whichcloud import archetype as archetype_module
+
+    guess = plan.archetype_guess if plan.archetype_guess in archetype_module.ARCHETYPE_LABELS else ""
+    if guess:
+        lead = (
+            f"This reads most like {archetype_module.describe(guess)}, but the description "
+            "does not say enough to be sure, so nothing was priced on a guess."
+        )
+    else:
+        lead = "We could not tell what kind of system this is, so nothing was priced on a guess."
+    detail = lead + " Pick the closest kind below, or add a sentence on what it does — who uses it and how."
+    if any(word in description.lower() for word in _BANDWIDTH_HEAVY):
+        detail += (
+            " Video and media delivery is mostly bandwidth (CDN egress and transcoding), "
+            "which these estimates do not include yet — add it on top."
+        )
+    order = ([guess] if guess else []) + [n for n in archetype_module.ARCHETYPES if n != guess]
+    choices = [
+        {"id": name, "label": archetype_module.describe(name)}
+        for name in order
+        if archetype_module.is_priceable(name)
+    ]
+    return detail, choices
+
+
 @app.post("/describe", response_model=RecommendationOut)
 def describe_route(
     body: DescribeIn,
@@ -2264,6 +2305,9 @@ def describe_route(
         if plan.priced:
             # Only a priced answer costs a unit. A refusal is not a product.
             quota.keep()
+    if not plan.priced and plan.archetype == archetype_module.UNKNOWN and chosen is None:
+        detail, choices = _unknown_refusal(plan, body.description)
+        return JSONResponse(status_code=400, content={"detail": detail, "archetype_choices": choices})
     if not plan.priced:
         # The refusal carries the shapes it found, so "tell us which to cost
         # first" is a control rather than an instruction with nothing behind

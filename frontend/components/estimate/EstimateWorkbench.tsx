@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import { PricedDiagram } from "@/components/PricedDiagram";
-import { API_BASE, money, postJson, type Option, type Recommendation } from "@/lib/api";
+import { API_BASE, ApiError, money, postJson, type ArchetypeChoice, type Option, type Recommendation } from "@/lib/api";
 
 /**
  * The estimate page: requirements in, three priced architectures out.
@@ -145,6 +145,10 @@ export function EstimateWorkbench() {
   const [description, setDescription] = useState(handedDescription);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /* The kinds of system to choose from when the engine could not tell which
+     this is. Choosing one is the reader stating the shape, which the API has
+     always accepted; it used to be reachable only by rewording and hoping. */
+  const [choices, setChoices] = useState<ArchetypeChoice[]>([]);
   const [result, setResult] = useState<Recommendation | null>(null);
   const [generatedFor, setGeneratedFor] = useState<{ label: string; time: string } | null>(null);
   const [active, setActive] = useState(1);
@@ -190,7 +194,7 @@ export function EstimateWorkbench() {
     });
   }
 
-  async function run() {
+  async function run(archetype?: string) {
     if (mode === "describe" && !description.trim()) {
       setError("Please describe your workload before pricing.");
       return;
@@ -207,6 +211,7 @@ export function EstimateWorkbench() {
 
     setBusy(true);
     setError(null);
+    setChoices([]);
     setResult(null);
     setGeneratedFor(null);
     /* Move to the answer as soon as it is asked for, not when it arrives.
@@ -218,7 +223,7 @@ export function EstimateWorkbench() {
     try {
       const [path, body] =
         mode === "describe"
-          ? ["/describe", { description: description.trim() }]
+          ? ["/describe", { description: description.trim(), ...(archetype ? { archetype } : {}) }]
           : ["/recommend", form];
 
       /* Through lib/api.ts rather than a bare fetch. The hand-rolled call
@@ -249,6 +254,7 @@ export function EstimateWorkbench() {
     } catch (e) {
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
       setError(e instanceof Error ? e.message : "Something went wrong.");
+      setChoices(e instanceof ApiError && mode === "describe" ? e.choices : []);
       setResult(null);
     } finally {
       if (!controller.signal.aborted && reqId === reqIdRef.current) {
@@ -288,7 +294,7 @@ export function EstimateWorkbench() {
               className="w-full resize-none rounded-lg border border-line-strong px-4 py-3 text-[16px] leading-relaxed outline-none placeholder:text-ink-3 focus:border-accent"
             />
             <p className="mt-2 text-[13px] font-medium text-ink-3">
-              Needs a model API key on the server. The form works without one.
+              Read by an AI model. If it can’t work out what you mean, use Set the details.
             </p>
           </div>
         ) : (
@@ -359,7 +365,7 @@ export function EstimateWorkbench() {
         <div className="mt-6 flex items-center gap-4">
           <button
             type="button"
-            onClick={run}
+            onClick={() => run()}
             disabled={busy || (mode === "describe" && !description.trim())}
             /* shrink-0 and nowrap: a long error message beside it squeezed
                the button until "Price it" broke over two lines. */
@@ -367,10 +373,34 @@ export function EstimateWorkbench() {
           >
             {busy ? "Pricing…" : "Price it"}
           </button>
-          {error && (
-            <span className="text-[14px] font-medium text-spend">{error}</span>
-          )}
         </div>
+        {/* Below the button, not beside it: beside it a long refusal squeezed
+            into a narrow column on a phone and read as a wall of orange. */}
+        {error && (
+          <div role="alert" className="mt-4">
+            <p className="text-[14px] leading-relaxed text-ink-2">{error}</p>
+            {choices.length > 0 && (
+              <div className="mt-3">
+                <p className="text-[12px] font-semibold uppercase tracking-wider text-ink-3">Price it as</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {choices.map((c, i) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => run(c.id)}
+                      className={`rounded-lg border px-3 py-1.5 text-[13px] font-medium transition disabled:opacity-40 ${
+                        i === 0 ? "border-accent bg-accent text-canvas hover:opacity-90" : "border-line text-ink hover:bg-sunk"
+                      }`}
+                    >
+                      {c.label.replace(/^an? /, "").replace(/^./, (ch) => ch.toUpperCase())}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── waiting ──

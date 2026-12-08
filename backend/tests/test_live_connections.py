@@ -457,3 +457,29 @@ def test_a_host_generated_secrets_key_works_and_a_short_one_does_not(monkeypatch
         if ok:
             assert secret_store.open_sealed(secret_store.seal("s3cret")) == "s3cret"
     secret_store._cipher.cache_clear()
+
+
+# ── a description no shape could be read from ───────────────────────────
+
+
+def test_an_unreadable_description_offers_the_shapes_in_plain_words(monkeypatch):
+    """It used to answer "confidence 1.00, 0 supporting span(s)" -- the
+    model's certainty that it could NOT tell -- with no way forward."""
+    from whichcloud import plan as planning
+    from whichcloud.api import app
+
+    real = planning.build
+
+    def build(description, provider="aws", archetype=None):
+        plan = real("zzzz qqqq", provider=provider, archetype=None)
+        plan.archetype_guess = "web_app"
+        return plan
+
+    monkeypatch.setattr(planning, "build", build)
+    res = TestClient(app).post("/describe", json={"description": "A video streaming API for India"})
+    body = res.json()
+    assert res.status_code == 400
+    assert "span" not in body["detail"] and "confidence" not in body["detail"]
+    assert "web application" in body["detail"] and "bandwidth" in body["detail"]
+    assert body["archetype_choices"][0]["id"] == "web_app"
+    assert len(body["archetype_choices"]) >= 5
