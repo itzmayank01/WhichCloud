@@ -411,8 +411,35 @@ def test_gcp_setup_returns_the_real_service_account(signed_in, monkeypatch):
 def test_gcp_verify_stores_the_discovered_table(signed_in, monkeypatch):
     monkeypatch.setattr(gcp, "discover_table", lambda cfg: "gcp_billing_export_resource_v1_X")
     monkeypatch.setattr(gcp, "_query", lambda cfg, sql, params=None: [{"n": "1", "latest": "2026-12-07"}])
+    checked = []
+    monkeypatch.setattr(gcp, "check_ownership", lambda cfg, owner: checked.append(owner))
     res = TestClient(app).post("/api/connections/verify",
                                json={"provider": "gcp", "credentials": {"project_id": "p", "dataset": "billing"}},
                                headers=AUTH)
     assert res.json()["ok"]
     assert signed_in[("user_1", "gcp")]["config"]["table"] == "gcp_billing_export_resource_v1_X"
+    assert checked == ["user_1"]  # the route always asks whose dataset it is
+
+
+# ── whose dataset is it ─────────────────────────────────────────────────
+
+
+def test_gcp_refuses_a_dataset_without_the_callers_label(monkeypatch):
+    """Every customer grants the same service account, so a grant alone
+    would let anyone who knew a victim's dataset name read their bill."""
+    monkeypatch.setattr(gcp, "_access_token", lambda: "tok")
+    victim = gcp.ownership_label("user_victim")
+    monkeypatch.setattr(gcp.httpx, "get", lambda url, **kw: _response(200, {"labels": {victim: "reader"}}))
+    called = []
+    monkeypatch.setattr(gcp, "_query", lambda *a, **k: called.append(1) or [{"n": "1", "latest": "x"}])
+    res = gcp.verify({"project_id": "p", "dataset": "billing", "table": "t"}, owner="user_attacker")
+    assert not res.ok and "bq update --set_label" in res.message and not called
+    ok = gcp.verify({"project_id": "p", "dataset": "billing", "table": "t"}, owner="user_victim")
+    assert ok.ok
+
+
+def test_gcp_labels_differ_per_owner_and_are_valid_label_keys():
+    import re
+    a, b = gcp.ownership_label("user_a"), gcp.ownership_label("user_b")
+    assert a != b and gcp.ownership_label("user_a") == a
+    assert re.match(r"^[a-z][a-z0-9_-]{0,62}$", a)

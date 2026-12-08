@@ -16,6 +16,7 @@ which for a committed-use customer is the entire point of their discount.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import date, timedelta
@@ -128,10 +129,53 @@ def _access_token() -> str:
     return token
 
 
+def ownership_label(owner: str) -> str:
+    """The dataset label that says this owner may read it.
+
+    Every customer grants the SAME service account -- ours -- so a grant
+    alone proves nothing about who is asking: anyone who learned another
+    company's project and dataset names could connect them and read that
+    company's bill through the read the company gave us. AWS closes this
+    with an External ID; this is GCP's equivalent. Setting a label needs
+    bigquery.datasets.update, which only the dataset's own admins hold, so
+    a label carrying THIS owner's key is something only they can put there.
+
+    Derived from the owner rather than stored: setup and verify agree with
+    no pending row, and it need not be secret -- an attacker who knows a
+    victim's key still cannot write it onto the victim's dataset, and their
+    own key on it is what they would need. A key rather than a value, so
+    several people can each connect the same dataset.
+    """
+    return "whichcloud_" + hashlib.sha256(f"whichcloud-gcp-owner:{owner}".encode()).hexdigest()[:24]
+
+
+def check_ownership(config: dict, owner: str) -> None:
+    """Raise ValueError unless the dataset carries `owner`'s label."""
+    project = (config.get("project_id") or "").strip()
+    dataset = (config.get("dataset") or "").strip()
+    _table({**config, "table": config.get("table") or "x"})  # identifiers only
+    label = ownership_label(owner)
+    response = httpx.get(
+        f"https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}",
+        headers={"Authorization": f"Bearer {_access_token()}"},
+        timeout=30,
+    )
+    if response.status_code >= 400:
+        raise ValueError(_explain(response))
+    if label not in (response.json().get("labels") or {}):
+        raise ValueError(
+            f"{project}:{dataset} does not carry your WhichCloud label yet. It shows "
+            "the dataset is yours to connect -- the service account you granted is "
+            "shared by every WhichCloud customer. Run:\n"
+            f"bq update --set_label {label}:reader {project}:{dataset}"
+        )
+
+
 def setup(config: dict) -> Setup:
     email = our_service_account_email() or f"<{SA_JSON_ENV} not configured>"
     project = config.get("project_id") or "<your-project>"
     dataset = config.get("dataset") or "<your-billing-dataset>"
+    label = config.get("ownership_label") or "<your-whichcloud-label>"
     return Setup(
         grants=(
             "Read-only access to the BigQuery dataset your billing export "
@@ -167,7 +211,11 @@ def setup(config: dict) -> Setup:
                     f"# project it reads from:\n"
                     f"gcloud projects add-iam-policy-binding {project} \\\n"
                     f"  --member='serviceAccount:{email}' \\\n"
-                    f"  --role='roles/bigquery.jobUser'"
+                    f"  --role='roles/bigquery.jobUser'\n\n"
+                    f"# Marks the dataset as yours to connect. The account above\n"
+                    f"# is shared by every WhichCloud customer, so the grant\n"
+                    f"# alone cannot show who is asking:\n"
+                    f"bq update --set_label {label}:reader {project}:{dataset}"
                 ),
                 language="bash",
             ),
@@ -355,9 +403,13 @@ def _explain(response: httpx.Response) -> str:
     return f"BigQuery refused: {message}"
 
 
-def verify(config: dict, secret: str = "") -> VerifyResult:
+def verify(config: dict, secret: str = "", owner: str | None = None) -> VerifyResult:
+    """`owner`, when given, must have labelled the dataset -- see
+    ownership_label. The API always passes it."""
     config = dict(config)
     try:
+        if owner is not None:
+            check_ownership(config, owner)
         if not (config.get("table") or "").strip():
             config["table"] = discover_table(config)
         table = _table(config)

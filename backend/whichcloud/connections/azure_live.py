@@ -32,6 +32,7 @@ Waste detected here, and why each one is waste:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -68,7 +69,7 @@ HISTORY_MONTHS = 6
 #: subscription) and four tabs of the FinOps page each ask for this scan.
 #: Ten minutes keeps one page visit to one scan; `sync=true` skips it.
 _CACHE_TTL_SECONDS = 600.0
-_CACHE: Dict[tuple[str, str], tuple[float, Dict[str, Any]]] = {}
+_CACHE: Dict[tuple[str, str, str], tuple[float, Dict[str, Any]]] = {}
 _CACHE_LOCK = threading.Lock()
 
 #: A Standard SKU public IP's list price, $0.005/hour. Used only when the
@@ -376,7 +377,10 @@ def scan(config: Dict[str, Any], secret: str, today: Optional[date] = None) -> D
     if not all((tenant, client_id, client_secret, subscription)):
         raise ValueError("This Azure connection is missing credentials; reconnect it.")
 
-    key = (subscription, client_id)
+    # The secret's digest too: a cached result is served before Azure is
+    # asked anything, so without it a rotated or revoked secret would keep
+    # reading for the life of the cache entry.
+    key = (subscription, client_id, hashlib.sha256(client_secret.encode()).hexdigest()[:16])
     now = time.time()
     with _CACHE_LOCK:
         cached = _CACHE.get(key)

@@ -23,6 +23,7 @@ export default function ConnectGcpPage() {
      granted access to an account WhichCloud does not hold. */
   const [serviceAccount, setServiceAccount] = useState("");
   const [setupProblem, setSetupProblem] = useState("");
+  const [ownershipLabel, setOwnershipLabel] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -34,6 +35,7 @@ export default function ConnectGcpPage() {
         if (!mounted) return;
         setServiceAccount(res.service_account_email ?? "");
         setSetupProblem(res.identity_problem ?? "");
+        setOwnershipLabel(res.ownership_label ?? "");
       } catch (err) {
         if (mounted) {
           setSetupProblem(
@@ -57,7 +59,11 @@ export default function ConnectGcpPage() {
 
 gcloud projects add-iam-policy-binding ${projectId.trim() || "<PROJECT_ID>"} \\
   --member='serviceAccount:${sa}' \\
-  --role='roles/bigquery.jobUser'`;
+  --role='roles/bigquery.jobUser'
+
+# Marks the dataset as yours to connect
+bq update --set_label ${ownershipLabel || "<YOUR_WHICHCLOUD_LABEL>"}:reader \\
+  ${projectId.trim() || "<PROJECT_ID>"}:${datasetId.trim() || "<DATASET>"}`;
   const viewerCmd = `gcloud projects add-iam-policy-binding <PROJECT_TO_SCAN> \\
   --member='serviceAccount:${sa}' \\
   --role='roles/viewer'`;
@@ -224,6 +230,12 @@ gcloud projects add-iam-policy-binding ${projectId.trim() || "<PROJECT_ID>"} \\
             <li>Under <strong>New principals</strong>, add your WhichCloud GCP service account.</li>
             <li>Attach the <strong>BigQuery Data Viewer</strong> role, and save the permission.</li>
             <li>In <strong>IAM</strong> for the same project, grant the service account <strong>BigQuery Job User</strong>. Data Viewer lets it read the table; Job User lets it run the query that reads it. Without it, every query is refused.</li>
+            <li>
+              Add the label <code className="font-mono text-[12.5px] text-ink">{ownershipLabel || "…"}</code> with value{" "}
+              <code className="font-mono text-[12.5px] text-ink">reader</code> to the dataset (dataset details → Edit labels).
+              The service account is shared by every WhichCloud customer, so the label is what shows this dataset is yours
+              to connect. Only your dataset&apos;s admins can set it.
+            </li>
           </ol>
           <p className="mt-3 text-[13.5px] text-ink-2">Or with the CLI:</p>
           <pre className="mt-2 overflow-x-auto rounded-xl border border-line bg-canvas p-4 font-mono text-[12.5px] text-ink">{grantCmd}</pre>

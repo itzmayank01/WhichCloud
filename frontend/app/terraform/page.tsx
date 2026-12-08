@@ -25,6 +25,8 @@ import { buildFallbackRecommendation } from "@/lib/fallbackRecommendation";
 import { Inspector } from "@/components/workspace/Inspector";
 import { AllowanceNotice } from "@/components/ui/AllowanceNotice";
 import { TerraformLogo, CostReportsIcon } from "@/components/Logo";
+import { FileTree } from "@/components/terraform/FileTree";
+import { DeployPanel } from "@/components/terraform/DeployPanel";
 
 interface ArchitectureItem {
   label: string;
@@ -272,13 +274,21 @@ function TerraformStudioContent() {
   // View mode for the right pane: "architecture" (default) or "report"
   const [viewMode, setViewMode] = useState<"architecture" | "report">("architecture");
 
-  // Modules folder toggle in file explorer sidebar
-  const [modulesExpanded, setModulesExpanded] = useState(true);
 
   // Terraform files state — starts empty until real engine response arrives
   const [files, setFiles] = useState<Record<string, string>>({});
   const [activeFile, setActiveFile] = useState<string>("main.tf");
   const [editedCode, setEditedCode] = useState<Record<string, string>>({});
+  /* What the person did to the project, kept apart from what was generated:
+     files they created survive a re-generation (they are theirs, not the
+     generator's), generated files they deleted stay deleted until the next
+     generation, and empty folders exist only here. All three go to the
+     export, which used to regenerate the ZIP and drop every one of them. */
+  const [createdPaths, setCreatedPaths] = useState<string[]>([]);
+  const createdRef = useRef<string[]>([]);
+  createdRef.current = createdPaths;
+  const [removedPaths, setRemovedPaths] = useState<string[]>([]);
+  const [extraFolders, setExtraFolders] = useState<string[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(true);
   const [error, setError] = useState<string | null>(null);
   /* A spent allowance is an offer, not a failure. The ZIP export already
@@ -320,6 +330,7 @@ function TerraformStudioContent() {
   const [activeDevTab, setActiveDevTab] = useState<"provider" | "cur" | "import" | "ai">("provider");
   const [copiedCode, setCopiedCode] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [showDeploy, setShowDeploy] = useState(false);
   /** How the Pro gate and any other export failure reach the page. Both
    *  used to arrive as a native alert() containing a status code. */
   const [zipUpgrade, setZipUpgrade] = useState<UpgradePrompt | null>(null);
@@ -425,6 +436,14 @@ function TerraformStudioContent() {
     };
   }, [description, cloud, submitNonce]);
 
+  // Files someone wrote for one cloud are not files for another: an
+  // aws_instance carried into a GCP project is a plausible-looking plan that
+  // builds the wrong thing.
+  useEffect(() => {
+    setCreatedPaths([]);
+    setExtraFolders([]);
+  }, [cloud]);
+
   // 2. Fetch Terraform inspect files
   useEffect(() => {
     filesAbortRef.current?.abort();
@@ -434,9 +453,13 @@ function TerraformStudioContent() {
 
     const text = description.trim() || DEFAULT_WORKLOAD;
 
-    // Clear old Terraform files immediately on every workload/tier/provider/env change
+    // Clear old Terraform files immediately on every workload/tier/provider/env
+    // change -- except the ones the person created, which are theirs.
     setFiles({});
-    setEditedCode({});
+    setEditedCode((prev) =>
+      Object.fromEntries(createdRef.current.filter((p) => p in prev).map((p) => [p, prev[p]])),
+    );
+    setRemovedPaths([]);
     setItems([]);
     setWithheldFiles([]);
     setValidationResult(null);
@@ -461,7 +484,10 @@ function TerraformStudioContent() {
         const loadedFiles: Record<string, string> = { ...data.files };
         setFiles(loadedFiles);
         setWithheldFiles(data.withheld ?? []);
-        setEditedCode(loadedFiles);
+        setEditedCode((prev) => ({
+          ...loadedFiles,
+          ...Object.fromEntries(createdRef.current.filter((p) => p in prev).map((p) => [p, prev[p]])),
+        }));
         setMonthlyCost(data.monthly_cost);
         setRegion(data.region);
         setItems(data.items ?? []);
@@ -492,7 +518,9 @@ function TerraformStudioContent() {
             : "Failed to generate Terraform files for this workload.";
         setError((prev) => prev ?? msg);
         setFiles({});
-        setEditedCode({});
+        setEditedCode((prev) =>
+          Object.fromEntries(createdRef.current.filter((p) => p in prev).map((p) => [p, prev[p]])),
+        );
         setItems([]);
       } finally {
         if (!controller.signal.aborted && reqId === filesReqIdRef.current) {
@@ -528,7 +556,57 @@ function TerraformStudioContent() {
     null;
 
   // Code editor text
-  const currentCode = editedCode[activeFile] || files[activeFile] || "";
+  // `in`, not `||`: a file someone emptied, or created empty, is "" on
+  // purpose and must not snap back to the generated text.
+  const currentCode = activeFile in editedCode ? editedCode[activeFile] : files[activeFile] ?? "";
+
+  const projectPaths = React.useMemo(
+    () =>
+      Array.from(new Set([...Object.keys(files), ...Object.keys(editedCode)])).filter(
+        (p) => !removedPaths.includes(p),
+      ),
+    [files, editedCode, removedPaths],
+  );
+
+  // Only what differs from the generator: edits, and created files. The ZIP
+  // and the GitHub pull request both send this, so they carry the same files.
+  const exportWorkspace = () =>
+    Object.fromEntries(
+      projectPaths
+        .filter((p) => createdPaths.includes(p) || (p in editedCode && editedCode[p] !== files[p]))
+        .map((p) => [p, editedCode[p] ?? ""]),
+    );
+
+  const handleCreateFile = (path: string) => {
+    setEditedCode((prev) => ({ ...prev, [path]: "" }));
+    setCreatedPaths((prev) => [...prev, path]);
+    setRemovedPaths((prev) => prev.filter((p) => p !== path));
+    setActiveFile(path);
+  };
+
+  const handleCreateFolder = (path: string) => {
+    setExtraFolders((prev) => [...prev, path]);
+  };
+
+  const handleDelete = (path: string, kind: "file" | "folder") => {
+    const doomed = kind === "file" ? [path] : projectPaths.filter((p) => p.startsWith(`${path}/`));
+    const created = new Set(createdPaths);
+    setEditedCode((prev) => {
+      const next = { ...prev };
+      for (const p of doomed) if (created.has(p)) delete next[p];
+      return next;
+    });
+    setCreatedPaths((prev) => prev.filter((p) => !doomed.includes(p)));
+    // Generated files are remembered as removed so the export leaves them out.
+    setRemovedPaths((prev) => [...prev, ...doomed.filter((p) => p in files)]);
+    if (kind === "folder") {
+      setExtraFolders((prev) => prev.filter((f) => f !== path && !f.startsWith(`${path}/`)));
+    }
+    if (doomed.includes(activeFile)) {
+      const remaining = projectPaths.filter((p) => !doomed.includes(p));
+      setActiveFile(remaining[0] ?? "main.tf");
+    }
+  };
 
   const handleCodeChange = (newText: string) => {
     setEditedCode((prev) => ({ ...prev, [activeFile]: newText }));
@@ -586,11 +664,14 @@ function TerraformStudioContent() {
       // button answered 401 for everyone and reported it through a native
       // alert() reading "export failed: 401".
       const token = (await getToken()) ?? undefined;
+      const workspace = exportWorkspace();
       const blob = await api.describeExportTf({
         description: description.trim() || DEFAULT_WORKLOAD,
         option: selectedOption,
         provider: cloud,
         environment,
+        workspace,
+        removed: removedPaths,
       }, token);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -827,6 +908,18 @@ resource "whichcloud_cost_report" "ai_curated_report" {
 
           <button
             type="button"
+            onClick={() => setShowDeploy(true)}
+            disabled={loadingFiles}
+            title="Plan and apply from your own GitHub Actions"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 py-1.5 text-[12.5px] font-semibold text-ink shadow-xs transition hover:bg-sunk disabled:opacity-60 shrink-0"
+          >
+            <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+            </svg>
+            <span>Deploy</span>
+          </button>
+          <button
+            type="button"
             onClick={handleDownloadZip}
             disabled={downloadingZip || loadingFiles}
             title="Complete production multi-module ZIP with KMS encryption, variables, outputs, and cost report markdown"
@@ -846,6 +939,18 @@ resource "whichcloud_cost_report" "ai_curated_report" {
       {/* The export's refusal, said in the page instead of a native dialog.
           A plan limit offers the upgrade; a 401 says to sign in; anything
           else states what went wrong. */}
+      {showDeploy && (
+        <DeployPanel
+          cloud={cloud}
+          environment={environment}
+          description={description.trim() || DEFAULT_WORKLOAD}
+          option={selectedOption}
+          workspace={exportWorkspace()}
+          removed={removedPaths}
+          onClose={() => setShowDeploy(false)}
+        />
+      )}
+
       {zipUpgrade && (
         <div className="border-b border-line px-5 py-2.5">
           <AllowanceNotice upgrade={zipUpgrade} />
@@ -1132,188 +1237,16 @@ resource "whichcloud_cost_report" "ai_curated_report" {
             {/* Split Body: File Tree Sidebar on Left, Code Editor on Right */}
             <div className="flex flex-1 overflow-hidden min-h-0">
               {/* ── LEFT FILE EXPLORER SIDEBAR (MATCHING USER SCREENSHOT) ── */}
-              <aside className="w-28 sm:w-48 lg:w-52 border-r border-line bg-canvas/30 p-2.5 flex flex-col gap-1 shrink-0 overflow-y-auto select-none">
-                {/* 1. main.tf */}
-                <button
-                  type="button"
-                  onClick={() => setActiveFile("main.tf")}
-                  className={`flex items-center gap-2 w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                    activeFile === "main.tf"
-                      ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold border border-purple-200/80 dark:border-purple-800/40 shadow-xs"
-                      : "text-ink-2 hover:text-ink hover:bg-surface/80 border border-transparent font-medium"
-                  }`}
-                >
-                  <span className="font-mono text-[11px] font-bold text-[#5C4EE5] dark:text-[#A78BFA]">&lt; &gt;</span>
-                  <span className="truncate">main.tf</span>
-                </button>
-
-                {/* 2. variables.tf */}
-                <button
-                  type="button"
-                  onClick={() => setActiveFile("variables.tf")}
-                  className={`flex items-center gap-2 w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                    activeFile === "variables.tf"
-                      ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold border border-purple-200/80 dark:border-purple-800/40 shadow-xs"
-                      : "text-ink-2 hover:text-ink hover:bg-surface/80 border border-transparent font-medium"
-                  }`}
-                >
-                  <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 opacity-70 shrink-0" fill="none" stroke="currentColor" strokeWidth="2">
-                    <circle cx="10" cy="10" r="7" />
-                    <circle cx="10" cy="10" r="2.5" fill="currentColor" />
-                  </svg>
-                  <span className="truncate">variables.tf</span>
-                </button>
-
-                {/* 3. modules / (Collapsible Folder) */}
-                <div className="flex flex-col gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModulesExpanded((prev) => !prev);
-                      if (!activeFile.startsWith("modules/")) {
-                        setActiveFile("modules/vpc.tf");
-                      }
-                    }}
-                    className={`flex items-center justify-between w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                      activeFile.startsWith("modules/")
-                        ? "text-[#5C4EE5] dark:text-[#A78BFA] font-semibold hover:bg-surface/80"
-                        : "text-ink-2 hover:text-ink hover:bg-surface/80 font-medium"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 text-amber-500/80 shrink-0" fill="currentColor">
-                        <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
-                      </svg>
-                      <span className="truncate">modules /</span>
-                    </div>
-                    <svg
-                      className={`h-3 w-3 text-ink-3 transition-transform shrink-0 ${
-                        modulesExpanded ? "rotate-90" : ""
-                      }`}
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 20 20"
-                    >
-                      <path d="M7 5l5 5-5 5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </button>
-
-                  {modulesExpanded && (
-                    <div className="ml-4 pl-2 border-l border-line/70 flex flex-col gap-0.5 animate-in fade-in-50 duration-150">
-                      {["modules/vpc.tf", "modules/compute.tf", "modules/database.tf", "modules/storage.tf"].map((modFile) => {
-                        const isModActive = activeFile === modFile;
-                        const shortName = modFile.replace("modules/", "");
-                        return (
-                          <button
-                            key={modFile}
-                            type="button"
-                            onClick={() => setActiveFile(modFile)}
-                            className={`flex items-center gap-1.5 w-full rounded-md px-2 py-1 text-[11.5px] transition-all text-left ${
-                              isModActive
-                                ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold shadow-xs"
-                                : "text-ink-3 hover:text-ink hover:bg-surface/60 font-medium"
-                            }`}
-                          >
-                            <span className="font-mono text-[10px] opacity-70">&lt;&gt;</span>
-                            <span className="truncate">{shortName}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* 4. outputs.tf */}
-                <button
-                  type="button"
-                  onClick={() => setActiveFile("outputs.tf")}
-                  className={`flex items-center gap-2 w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                    activeFile === "outputs.tf"
-                      ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold border border-purple-200/80 dark:border-purple-800/40 shadow-xs"
-                      : "text-ink-2 hover:text-ink hover:bg-surface/80 border border-transparent font-medium"
-                  }`}
-                >
-                  <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 opacity-70 shrink-0" fill="none" stroke="currentColor" strokeWidth="2">
-                    <circle cx="10" cy="10" r="7" />
-                    <circle cx="10" cy="10" r="2.5" fill="currentColor" />
-                  </svg>
-                  <span className="truncate">outputs.tf</span>
-                </button>
-
-                {/* 5. cost_reports.tf */}
-                <button
-                  type="button"
-                  onClick={() => setActiveFile("cost_reports.tf")}
-                  className={`flex items-center gap-2 w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                    activeFile === "cost_reports.tf"
-                      ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold border border-purple-200/80 dark:border-purple-800/40 shadow-xs"
-                      : "text-ink-2 hover:text-ink hover:bg-surface/80 border border-transparent font-medium"
-                  }`}
-                >
-                  <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 text-[#5C4EE5] shrink-0" fill="currentColor">
-                    <path d="M11.3 1.046A1 1 0 0112 2v5h4a1 1 0 01.82 1.573l-7 10A1 1 0 018 18v-5H4a1 1 0 01-.82-1.573l7-10a1 1 0 011.12-.38z" />
-                  </svg>
-                  <span className="truncate">cost_reports.tf</span>
-                </button>
-
-                {/* 6. terraform.tfvars.example */}
-                <button
-                  type="button"
-                  onClick={() => setActiveFile("terraform.tfvars.example")}
-                  className={`flex items-center gap-2 w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                    activeFile === "terraform.tfvars.example"
-                      ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold border border-purple-200/80 dark:border-purple-800/40 shadow-xs"
-                      : "text-ink-2 hover:text-ink hover:bg-surface/80 border border-transparent font-medium"
-                  }`}
-                >
-                  <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 opacity-70 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.75">
-                    <path d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947z" />
-                    <circle cx="10" cy="10" r="3" />
-                  </svg>
-                  <span className="truncate">terraform.tfvars</span>
-                </button>
-
-                {/* 6b. environments/ -- AWS only, see the environment switcher above */}
-                {cloud === "aws" && (
-                  <div className="ml-4 pl-2 border-l border-line/70 flex flex-col gap-0.5">
-                    {(["dev", "prod"] as const).map((env) => {
-                      const path = `environments/${env}.tfvars`;
-                      const isActive = activeFile === path;
-                      return (
-                        <button
-                          key={path}
-                          type="button"
-                          onClick={() => setActiveFile(path)}
-                          className={`flex items-center gap-1.5 w-full rounded-md px-2 py-1 text-[11.5px] transition-all text-left ${
-                            isActive
-                              ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold shadow-xs"
-                              : "text-ink-3 hover:text-ink hover:bg-surface/60 font-medium"
-                          }`}
-                        >
-                          <span className="font-mono text-[10px] opacity-70">&lt;&gt;</span>
-                          <span className="truncate">{env}.tfvars</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* 7. README.md */}
-                <button
-                  type="button"
-                  onClick={() => setActiveFile("README.md")}
-                  className={`flex items-center gap-2 w-full rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all text-left ${
-                    activeFile === "README.md"
-                      ? "bg-[#F3F0FF] dark:bg-[#5C4EE5]/20 text-[#5C4EE5] dark:text-[#A78BFA] font-semibold border border-purple-200/80 dark:border-purple-800/40 shadow-xs"
-                      : "text-ink-2 hover:text-ink hover:bg-surface/80 border border-transparent font-medium"
-                  }`}
-                >
-                  <svg viewBox="0 0 20 20" className="h-3.5 w-3.5 opacity-70 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.75">
-                    <rect x="4" y="3" width="12" height="14" rx="1.5" />
-                    <path d="M7 7h6M7 10h6M7 13h4" />
-                  </svg>
-                  <span className="truncate">README.md</span>
-                </button>
+              <aside className="w-36 sm:w-52 lg:w-56 border-r border-line bg-canvas/30 p-2.5 flex flex-col gap-1 shrink-0 overflow-y-auto select-none">
+                <FileTree
+                  paths={projectPaths}
+                  folders={extraFolders}
+                  activeFile={activeFile}
+                  onSelect={setActiveFile}
+                  onCreateFile={handleCreateFile}
+                  onCreateFolder={handleCreateFolder}
+                  onDelete={handleDelete}
+                />
               </aside>
 
               {/* ── RIGHT CODE EDITOR AREA ── */}

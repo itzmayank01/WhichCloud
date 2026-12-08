@@ -1070,6 +1070,55 @@ class DescribeExportIn(BaseModel):
     provider: Literal["aws", "gcp", "azure"] | None = None
     #: Same convenience as `PlanExportIn.environment` -- see there.
     environment: Literal["dev", "prod"] = "dev"
+    #: The editor's own files, by path: edits to generated files and files
+    #: the person created. The ZIP is regenerated server-side, so without
+    #: this every edit and every new file in the studio was silently left
+    #: out of the download.
+    workspace: dict[str, str] = Field(default_factory=dict)
+    #: Generated paths the person deleted in the studio.
+    removed: list[str] = Field(default_factory=list)
+
+
+#: Bounds on what a workspace may add to an export. Generous for a real
+#: project; small enough that the export route cannot be used to zip
+#: arbitrary payloads.
+_WORKSPACE_MAX_FILES = 200
+_WORKSPACE_MAX_BYTES = 2_000_000
+
+
+def _workspace_path(path: str) -> str:
+    """A safe relative path inside the archive, or a 400.
+
+    Rejects absolute paths, `..`, backslashes and control characters, so a
+    crafted workspace cannot place an entry outside the extraction root
+    ("zip slip") when someone unzips the download.
+    """
+    clean = (path or "").strip()
+    parts = clean.split("/")
+    if (
+        not clean
+        or len(clean) > 200
+        or clean.startswith("/")
+        or "\\" in clean
+        or any(ord(ch) < 32 for ch in clean)
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise HTTPException(400, f"{path!r} is not a valid file path for the project.")
+    return clean
+
+
+def _apply_workspace(files: dict, body: "DescribeExportIn") -> dict:
+    """The generated project with the studio's edits laid over it."""
+    if len(body.workspace) > _WORKSPACE_MAX_FILES:
+        raise HTTPException(400, f"A project can hold at most {_WORKSPACE_MAX_FILES} files.")
+    if sum(len(v.encode()) for v in body.workspace.values()) > _WORKSPACE_MAX_BYTES:
+        raise HTTPException(400, "The project's files add up to more than 2 MB.")
+    merged = dict(files)
+    for path in body.removed:
+        merged.pop(_workspace_path(path), None)
+    for path, content in body.workspace.items():
+        merged[_workspace_path(path)] = content
+    return merged
 
 
 class SaveArchitectureIn(BaseModel):
@@ -2377,6 +2426,29 @@ def describe_export_terraform_route(
     """
     from fastapi.responses import Response
 
+    from . import deploy_github, terraform_export
+
+    files = _export_files(body)
+    # The CI workflow and state backend ride along in every download, so a
+    # project committed as-is can plan and apply from GitHub Actions without
+    # anything further from us -- see deploy_github.
+    files = deploy_github.with_ci(files, body.provider or "aws", body.environment)
+    return Response(
+        content=terraform_export.zip_bytes(files),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="whichcloud-terraform.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _export_files(body: DescribeExportIn) -> dict[str, str]:
+    """The project for one option, with the studio's workspace laid over it.
+
+    Shared by the ZIP download and the GitHub pull request, so what someone
+    downloads and what lands in their repository are the same files.
+    """
     from . import terraform_export, terraform_export_azure, terraform_export_gcp
 
     description = body.description.strip() if body.description else ""
@@ -2410,15 +2482,9 @@ def describe_export_terraform_route(
                 idx = 2
             tier = plan.tiers[idx] if idx < len(plan.tiers) else plan.tiers[0]
             files = generator.generate(tier.spec, tier.estimate, environment=body.environment)
-            archive = terraform_export.zip_bytes(files)
-            return Response(
-                content=archive,
-                media_type="application/zip",
-                headers={
-                    "Content-Disposition": 'attachment; filename="whichcloud-terraform.zip"',
-                    "Cache-Control": "no-store",
-                },
-            )
+            return _apply_workspace(files, body)
+    except HTTPException:
+        raise
     except Exception:
         pass
 
@@ -2449,15 +2515,7 @@ def describe_export_terraform_route(
         raise HTTPException(404, f"no priced option named {body.option!r}")
 
     files = generator.generate(option.spec, option.estimate, environment=body.environment)
-    archive = terraform_export.zip_bytes(files)
-    return Response(
-        content=archive,
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": 'attachment; filename="whichcloud-terraform.zip"',
-            "Cache-Control": "no-store",
-        },
-    )
+    return _apply_workspace(files, body)
 
 
 #: What a plan without `terraform_zip` may read. /pricing sells Free a
@@ -3008,6 +3066,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
     identity_problem = ""
     existing_connection = None
     service_account_email = ""
+    ownership_label = ""
 
     if p == "aws":
         from whichcloud.connections import aws as conn_aws
@@ -3095,7 +3154,8 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
                 f"This deployment has no GCP identity ({conn_gcp.SA_JSON_ENV} "
                 "is not set), so there is no service account to grant access to."
             )
-        setup_obj = conn_gcp.setup(cfg)
+        ownership_label = conn_gcp.ownership_label(owner)
+        setup_obj = conn_gcp.setup({**cfg, "ownership_label": ownership_label})
         grants = setup_obj.grants
         stores_secret = setup_obj.stores_secret
         steps = [
@@ -3125,6 +3185,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         "identity_problem": identity_problem,
         "existing_connection": existing_connection,
         "service_account_email": service_account_email,
+        "ownership_label": ownership_label,
     }
 
 
@@ -3197,7 +3258,7 @@ def connection_verify(
     elif p == "gcp":
         from whichcloud.connections import gcp as conn_gcp
 
-        res = conn_gcp.verify(creds)
+        res = conn_gcp.verify(creds, owner=owner)
     elif p == "github":
         from whichcloud.connections import github as conn_gh
 
@@ -3398,6 +3459,126 @@ def github_repos(owner: str = Depends(current_owner)) -> dict:
         "repos": sorted(repos.values(), key=lambda r: r["pushed_at"] or "", reverse=True),
         "errors": errors,
     }
+
+
+class GitHubDeployIn(DescribeExportIn):
+    """A project, and where in which repository to propose it."""
+
+    repo: str
+    #: Folder in the repository. "." is the root.
+    directory: str = "infra"
+    branch: str = ""
+    #: Identifiers for the deploy identity and state -- see
+    #: deploy_github.DeploySettings. None of them is a secret; blank ones
+    #: become repository variables to set later.
+    settings: dict[str, str] = Field(default_factory=dict)
+
+
+class GitHubDeploySetupIn(BaseModel):
+    provider: Literal["aws", "gcp", "azure"] = "aws"
+    repo: str = ""
+    environment: Literal["dev", "prod"] = "dev"
+    settings: dict[str, str] = Field(default_factory=dict)
+
+
+def _deploy_settings(provider: str, environment: str, directory: str, raw: dict) -> "deploy_github.DeploySettings":
+    from . import deploy_github
+
+    allowed = {
+        f.name for f in dataclasses.fields(deploy_github.DeploySettings)
+    } - {"provider", "environment", "directory"}
+    settings = deploy_github.DeploySettings(
+        provider=provider,
+        environment=environment,
+        directory=directory.strip().strip("/") or ".",
+        **{k: str(v).strip() for k, v in raw.items() if k in allowed},
+    )
+    try:
+        settings.validate()
+    except deploy_github.DeployError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return settings
+
+
+@app.post("/api/github/deploy/setup")
+def github_deploy_setup(body: GitHubDeploySetupIn, owner: str = Depends(current_owner)) -> dict:
+    """The one-time commands for a deploy identity and state bucket.
+
+    Instructions only: nothing is created and nothing is stored.
+    """
+    settings = _deploy_settings(body.provider, body.environment, ".", body.settings)
+    from . import deploy_github
+
+    steps = deploy_github.setup_steps(settings, body.repo.strip())
+    return {
+        "steps": [dataclasses.asdict(step) for step in steps],
+        "deploy_environment": deploy_github.DEPLOY_ENVIRONMENT,
+        "terraform_version": deploy_github.TERRAFORM_VERSION,
+    }
+
+
+@app.post("/api/github/deploy")
+def github_deploy(
+    body: GitHubDeployIn,
+    owner: str = Depends(current_owner),
+    ctx: entitlements.PlanContext = Depends(
+        entitlements.require_feature("terraform_zip", "The full production Terraform export")
+    ),
+) -> dict:
+    """Open a pull request with the project and its plan/apply workflow.
+
+    Gated exactly like the ZIP: it is the same project, delivered to a
+    repository instead of a download. Only a repository one of this
+    owner's own installations grants can be written to.
+    """
+    from . import deploy_github
+
+    repo = body.repo.strip()
+    installation_id = None
+    for inst in store.list_github_installations(owner):
+        try:
+            names = {r["full_name"].lower() for r in github_app.list_installation_repos(inst["installation_id"])}
+        except github_app.GitHubAppError:
+            continue
+        if repo.lower() in names:
+            installation_id = inst["installation_id"]
+            break
+    if installation_id is None:
+        raise HTTPException(
+            403,
+            f"{repo} is not a repository your WhichCloud GitHub App installation can reach. "
+            "Install the App on it first.",
+        )
+
+    provider = (body.provider or "aws").lower()
+    settings = _deploy_settings(provider, body.environment, body.directory, body.settings)
+    project = _export_files(body)
+    try:
+        files = deploy_github.repository_files(project, settings)
+        token = github_app.installation_token(installation_id)
+        branch = body.branch.strip() or f"whichcloud/{deploy_github._slug(settings.directory, settings.environment)}"
+        pr = deploy_github.open_pull_request(
+            token,
+            repo,
+            files,
+            branch=branch,
+            title=f"WhichCloud: {body.option} {provider.upper()} infrastructure ({body.environment})",
+            body=(
+                f"Generated by WhichCloud from: _{body.description.strip()[:300]}_\n\n"
+                "The workflow runs `terraform plan` on this pull request -- the plan is in the "
+                "run summary. Merging plans again against the merged code and applies exactly "
+                "that plan, once someone approves it on the "
+                f"`{deploy_github.DEPLOY_ENVIRONMENT}` environment.\n\n"
+                "Before merging, finish the one-time setup on the WhichCloud Terraform page "
+                "(deploy identity, state bucket, required reviewers)."
+            ),
+        )
+    except deploy_github.DeployError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except github_app.GitHubAppError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    workflow = next(v for k, v in files.items() if k.startswith(".github/workflows/"))
+    return {**pr, "files": sorted(files), "inputs": deploy_github.repository_inputs(workflow)}
 
 
 @app.post("/api/github/webhook")
