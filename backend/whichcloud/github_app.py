@@ -53,7 +53,42 @@ class GitHubAppError(ValueError):
     """A configuration or GitHub-side failure, with a message safe to show."""
 
 
+#: Name of the sealed credential set the manifest flow stores.
+STORED_NAME = "github_app"
+_loaded_from_store = False
+_last_load = 0.0
+
+
+def load_stored() -> bool:
+    """Fill any credential the environment left blank from the sealed set
+    the manifest flow saved. Environment values win, so an operator can
+    always override. True when the App is fully configured afterwards."""
+    global APP_ID, APP_SLUG, CLIENT_ID, CLIENT_SECRET, PRIVATE_KEY, WEBHOOK_SECRET, _loaded_from_store, _last_load
+    # At most once a minute while unconfigured: the repo picker asks on every
+    # page load, and a database round trip per request to learn "still no
+    # App" is waste.
+    if not (APP_ID and APP_SLUG and CLIENT_ID and CLIENT_SECRET and PRIVATE_KEY) and time.time() - _last_load > 60:
+        _last_load = time.time()
+        from . import app_credentials
+
+        stored = app_credentials.load(STORED_NAME) or {}
+        APP_ID = APP_ID or str(stored.get("id") or "")
+        APP_SLUG = APP_SLUG or str(stored.get("slug") or "")
+        CLIENT_ID = CLIENT_ID or str(stored.get("client_id") or "")
+        CLIENT_SECRET = CLIENT_SECRET or str(stored.get("client_secret") or "")
+        PRIVATE_KEY = PRIVATE_KEY or str(stored.get("pem") or "")
+        WEBHOOK_SECRET = WEBHOOK_SECRET or str(stored.get("webhook_secret") or "")
+        _loaded_from_store = bool(stored)
+    return bool(APP_ID and APP_SLUG and CLIENT_ID and CLIENT_SECRET and PRIVATE_KEY)
+
+
+def is_configured() -> bool:
+    return bool(APP_ID and APP_SLUG and CLIENT_ID and CLIENT_SECRET and PRIVATE_KEY) or load_stored()
+
+
 def _require_configured() -> None:
+    if not (APP_ID and APP_SLUG and CLIENT_ID and CLIENT_SECRET and PRIVATE_KEY):
+        load_stored()
     missing = [
         name
         for name, value in (
@@ -246,6 +281,8 @@ def list_public_repos(username: str) -> list[dict]:
 
 def verify_webhook_signature(raw_body: bytes, signature_header: str | None) -> None:
     if not WEBHOOK_SECRET:
+        load_stored()
+    if not WEBHOOK_SECRET:
         raise GitHubAppError("GITHUB_WEBHOOK_SECRET is not set on this server.")
     if not signature_header or not signature_header.startswith("sha256="):
         raise GitHubAppError("Missing or malformed X-Hub-Signature-256.")
@@ -253,3 +290,77 @@ def verify_webhook_signature(raw_body: bytes, signature_header: str | None) -> N
     given = signature_header.split("=", 1)[1]
     if not hmac.compare_digest(expected, given):
         raise GitHubAppError("Webhook signature did not verify.")
+
+
+# ── creating the App itself: GitHub's manifest flow ──
+#
+# https://docs.github.com/apps/sharing-github-apps/registering-a-github-app-from-a-manifest
+# The operator confirms on GitHub; GitHub then hands this server a one-time
+# code, exchanged here for the App's credentials. Nobody copies a private
+# key anywhere.
+
+#: The GitHub account allowed to own the App, from WHICHCLOUD_GITHUB_APP_OWNER.
+#: The manifest page is reachable by anyone, and an App created by someone
+#: else would be theirs -- installed by our users, controlled by them. So a
+#: conversion whose owner is not this account is discarded, never stored.
+OWNER_ENV = "WHICHCLOUD_GITHUB_APP_OWNER"
+
+
+def manifest(backend_url: str, frontend_url: str) -> dict:
+    backend_url = backend_url.rstrip("/")
+    return {
+        "name": "WhichCloud",
+        "url": frontend_url.rstrip("/") or backend_url,
+        "description": (
+            "Reads the repositories you choose, and opens a pull request with the "
+            "Terraform project and its plan/apply workflow when you click Deploy."
+        ),
+        "hook_attributes": {"url": f"{backend_url}/api/github/webhook", "active": True},
+        "redirect_url": f"{backend_url}/api/github/app/manifest/callback",
+        "callback_urls": [f"{backend_url}/api/github/oauth/callback"],
+        "request_oauth_on_install": True,
+        "public": True,
+        "default_permissions": {
+            "metadata": "read",
+            "contents": "write",
+            "pull_requests": "write",
+            "workflows": "write",
+        },
+        "default_events": [],
+    }
+
+
+def convert_manifest_code(code: str) -> dict:
+    """Exchange the one-time code for the new App's credentials.
+
+    Raises GitHubAppError if the App's owner is not the configured account.
+    """
+    import os as _os
+
+    expected = (_os.getenv(OWNER_ENV) or "").strip().lower()
+    if not expected:
+        raise GitHubAppError(f"{OWNER_ENV} is not set, so no App can be accepted.")
+    if not code or not all(ch.isalnum() or ch in "-_" for ch in code):
+        raise GitHubAppError("Malformed manifest code.")
+    with httpx.Client(timeout=_TIMEOUT) as client:
+        resp = client.post(
+            f"{_API}/app-manifests/{code}/conversions",
+            headers={"Accept": "application/vnd.github+json"},
+        )
+    _raise_for_status(resp, "creating the GitHub App")
+    body = resp.json()
+    owner = str((body.get("owner") or {}).get("login") or "").lower()
+    if owner != expected:
+        raise GitHubAppError(
+            f"That App belongs to {owner or 'nobody'}, not {expected}; it was not saved."
+        )
+    return {
+        "id": body.get("id"),
+        "slug": body.get("slug"),
+        "client_id": body.get("client_id"),
+        "client_secret": body.get("client_secret"),
+        "webhook_secret": body.get("webhook_secret"),
+        "pem": body.get("pem"),
+        "owner": owner,
+        "html_url": body.get("html_url"),
+    }

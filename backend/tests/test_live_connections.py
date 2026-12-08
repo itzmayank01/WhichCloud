@@ -443,3 +443,17 @@ def test_gcp_labels_differ_per_owner_and_are_valid_label_keys():
     a, b = gcp.ownership_label("user_a"), gcp.ownership_label("user_b")
     assert a != b and gcp.ownership_label("user_a") == a
     assert re.match(r"^[a-z][a-z0-9_-]{0,62}$", a)
+
+
+def test_a_host_generated_secrets_key_works_and_a_short_one_does_not(monkeypatch):
+    """Render's Generate button gives standard base64, which Fernet rejects;
+    it is stretched instead, so the key never has to be copied anywhere."""
+    from whichcloud import secrets as secret_store
+
+    for value, ok in (("Zm9v+/YmFy" * 5, True), ("short", False)):
+        monkeypatch.setenv(secret_store.KEY_ENV, value)
+        secret_store._cipher.cache_clear()
+        assert secret_store.available() is ok
+        if ok:
+            assert secret_store.open_sealed(secret_store.seal("s3cret")) == "s3cret"
+    secret_store._cipher.cache_clear()

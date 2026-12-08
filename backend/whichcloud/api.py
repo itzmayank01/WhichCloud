@@ -3429,6 +3429,79 @@ def github_oauth_callback(
     return RedirectResponse(f"{target}?connected=1")
 
 
+def _public_base_url(request: Request) -> str:
+    """This backend's public address, as GitHub must call it back.
+
+    WHICHCLOUD_PUBLIC_URL if set; otherwise from the proxy's forwarded
+    headers, since behind Render's proxy the request itself arrives as
+    plain http on an internal host.
+    """
+    explicit = os.getenv("WHICHCLOUD_PUBLIC_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host", request.headers.get("host", request.url.netloc))
+    return f"{proto}://{host}"
+
+
+@app.get("/api/github/app/manifest")
+def github_app_manifest(request: Request):
+    """One click creates the GitHub App, with its credentials delivered to
+    this server by GitHub itself -- see github_app.manifest.
+
+    Refused once an App is configured, so it cannot be used to replace it.
+    The App's owner is checked at the callback, so anyone else who opens
+    this page only creates an App on their own account that is discarded.
+    """
+    import html as _html
+    import json as _json
+
+    from fastapi.responses import HTMLResponse
+
+    if github_app.is_configured():
+        raise HTTPException(409, "A GitHub App is already configured on this server.")
+    if not secret_store.available():
+        raise HTTPException(503, f"Set {secret_store.KEY_ENV} first: the App's credentials are stored sealed with it.")
+    frontend = os.getenv("WHICHCLOUD_FRONTEND_URL", "").strip()
+    manifest = github_app.manifest(_public_base_url(request), frontend)
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Create the WhichCloud GitHub App</title>"
+        '<form id=f method=post action="https://github.com/settings/apps/new">'
+        f'<input type=hidden name=manifest value="{_html.escape(_json.dumps(manifest), quote=True)}">'
+        "<p>Sending you to GitHub to create the WhichCloud App…</p>"
+        "<button type=submit>Continue to GitHub</button></form>"
+        "<script>document.getElementById('f').submit()</script>"
+    )
+
+
+@app.get("/api/github/app/manifest/callback")
+def github_app_manifest_callback(code: str = ""):
+    """GitHub's redirect after the App is created: store its credentials."""
+    import html as _html
+
+    from fastapi.responses import HTMLResponse
+
+    if github_app.is_configured():
+        raise HTTPException(409, "A GitHub App is already configured on this server.")
+    try:
+        creds = github_app.convert_manifest_code(code)
+    except github_app.GitHubAppError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    from . import app_credentials
+
+    try:
+        app_credentials.save(github_app.STORED_NAME, creds)
+    except Exception as exc:
+        raise HTTPException(503, f"GitHub created the App but it could not be stored: {type(exc).__name__}") from exc
+    github_app._last_load = 0.0
+    github_app.load_stored()
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>GitHub App created</title>"
+        f"<p>Created <b>{_html.escape(str(creds['slug']))}</b> and stored its credentials sealed. "
+        "WhichCloud users can now install it from the Connect GitHub page.</p>"
+    )
+
+
 @app.get("/api/github/repos")
 def github_repos(owner: str = Depends(current_owner)) -> dict:
     """This owner's repos: everything their installation(s) grant, plus
