@@ -81,6 +81,82 @@ function parseWorkload(desc: string): WorkloadProfile {
   };
 }
 
+/**
+ * Pick the value for a cloud, with no cloud allowed to fall through.
+ *
+ * There are three clouds, and six labels in this file were written as
+ * two-way ternaries -- `cloud === "aws" ? <AWS name> : <GCP name>` -- so an
+ * AZURE plan was labelled with Google Cloud products: "Cloud SQL Standby",
+ * "Cloud Storage DR Vault", "Compute Engine Cluster", "Cloud Storage
+ * Standard". One went the other way and showed GCP Azure's "Virtual
+ * Network Egress". Everything else here (regions, SKUs, every price) was
+ * already written per cloud, so the mismatch was in the naming only -- but
+ * this is the path that renders when the backend is asleep, which on the
+ * free tier is often, and naming someone's Azure estimate after Google
+ * products is the kind of error that costs the whole estimate its
+ * credibility.
+ *
+ * A record instead of a ternary because TypeScript then requires a key for
+ * every CloudId: adding a fourth cloud breaks the build here rather than
+ * silently labelling it as AWS.
+ */
+function perCloud<T>(cloud: CloudId, values: Record<CloudId, T>): T {
+  return values[cloud];
+}
+
+/**
+ * Rewrite the AWS service prefix in this file's synthetic SKUs to the
+ * equivalent on the chosen cloud.
+ *
+ * The labels in here were (now) per-cloud, but the SKU rendered beneath
+ * each one -- HoverBoard shows `node.sku`, PlanView shows the line item's
+ * -- was a single AWS-flavoured string for all three. An Azure plan read
+ * "Azure Blob Storage (Hot)" with `s3:standard` under it, which names a
+ * competitor's product directly below the one being quoted.
+ *
+ * Done as one pass over the finished recommendation rather than at all 27
+ * literals, so there is one list to keep right and nothing to forget at a
+ * new call site. The suffixes are left alone: these SKUs are synthetic
+ * placeholders (the real catalog returns instance types like `t4g.nano`),
+ * and this path exists precisely because the catalog is unreachable, so
+ * there is nothing to look a real one up in.
+ */
+const SKU_SERVICE: Record<string, Record<CloudId, string>> = {
+  alb: { aws: "alb", gcp: "lb", azure: "appgw" },
+  rds: { aws: "rds", gcp: "cloudsql", azure: "azuresql" },
+  s3: { aws: "s3", gcp: "gcs", azure: "blob" },
+  cloudwatch: { aws: "cloudwatch", gcp: "monitoring", azure: "monitor" },
+  kms: { aws: "kms", gcp: "cloudkms", azure: "keyvault" },
+  guardduty: { aws: "guardduty", gcp: "scc", azure: "defender" },
+  sqs: { aws: "sqs", gcp: "pubsub", azure: "servicebus" },
+  vpc: { aws: "vpc", gcp: "vpc", azure: "vnet" },
+  secrets: { aws: "secretsmanager", gcp: "secretmanager", azure: "keyvault" },
+  backup: { aws: "backup", gcp: "backupdr", azure: "recoveryservices" },
+  ec2: { aws: "ec2", gcp: "gce", azure: "vm" },
+};
+
+/** Keys whose string values are SKUs. */
+const SKU_KEYS = new Set(["sku", "versus_sku", "before_sku", "after_sku"]);
+
+function localizeSkus<T>(value: T, cloud: CloudId): T {
+  if (cloud === "aws") return value;
+  if (Array.isArray(value)) {
+    return value.map((v) => localizeSkus(v, cloud)) as unknown as T;
+  }
+  if (value === null || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SKU_KEYS.has(key) && typeof v === "string") {
+      const colon = v.indexOf(":");
+      const mapped = colon > 0 ? SKU_SERVICE[v.slice(0, colon)] : undefined;
+      out[key] = mapped ? `${mapped[cloud]}${v.slice(colon)}` : v;
+    } else {
+      out[key] = localizeSkus(v, cloud);
+    }
+  }
+  return out as T;
+}
+
 export function buildFallbackRecommendation(
   desc: string,
   cloud: CloudId = "aws",
@@ -93,12 +169,95 @@ export function buildFallbackRecommendation(
       ? "asia-south1"
       : "centralindia";
 
-  const regionName =
-    cloud === "aws"
-      ? "ap-south-1 (Mumbai)"
-      : cloud === "gcp"
-      ? "asia-south1 (Mumbai)"
-      : "Central India (Pune)";
+  const regionName = perCloud(cloud, {
+    aws: "ap-south-1 (Mumbai)",
+    gcp: "asia-south1 (Mumbai)",
+    azure: "Central India (Pune)",
+  });
+
+  /* The second region the DR tier replicates into. Each cloud's own
+     in-country pair, rather than AWS's ap-south-2 for all three. */
+  const drRegionName = perCloud(cloud, {
+    aws: "ap-south-2 (Hyderabad)",
+    gcp: "asia-south2 (Delhi)",
+    azure: "South India (Chennai)",
+  });
+
+  /* The rest of the names that were AWS-only on all three clouds: the
+     techniques list, two node details, an edge label and a shape part.
+     These are the strings a reader checks the plan's credibility against --
+     an Azure estimate whose top saving is Graviton ARM64 (Amazon silicon)
+     recommended by AWS Compute Optimizer is not an Azure estimate. */
+  const armFamily = perCloud(cloud, {
+    aws: "Graviton",
+    gcp: "Axion",
+    azure: "Cobalt",
+  });
+  const advisorTool = perCloud(cloud, {
+    aws: "AWS Compute Optimizer",
+    gcp: "Active Assist Recommender",
+    azure: "Azure Advisor",
+  });
+  const objectStoreShort = perCloud(cloud, {
+    aws: "S3",
+    gcp: "Cloud Storage",
+    azure: "Blob Storage",
+  });
+  const objectStoreApi = perCloud(cloud, {
+    aws: "REST S3 API",
+    gcp: "Cloud Storage JSON API",
+    azure: "Blob REST API",
+  });
+  const coldTierName = perCloud(cloud, {
+    aws: "Infrequent Access",
+    gcp: "Nearline",
+    azure: "Cool tier",
+  });
+  const tieringTool = perCloud(cloud, {
+    aws: "S3 Intelligent-Tiering",
+    gcp: "Cloud Storage Autoclass",
+    azure: "Blob Lifecycle Management",
+  });
+
+  /* The managed-database service, named once.
+     Three places named it and they disagreed: the topology node already said
+     "Azure Database for POSTGRES" (right), while the line item and the DR
+     standby said "Azure SQL" -- which is SQL Server, not the Postgres service
+     being quoted, so one plan called the same database two different
+     products, one of which it was not. */
+  const ENGINE = profile.engine.toUpperCase();
+  const dbService = perCloud(cloud, {
+    aws: `Amazon RDS ${ENGINE}`,
+    gcp: `Cloud SQL for ${ENGINE}`,
+    azure: `Azure Database for ${ENGINE}`,
+  });
+
+  /* "GP3" is an AWS EBS volume type; it was in the database detail line on
+     all three clouds. */
+  const dbDiskName = perCloud(cloud, {
+    aws: "GP3",
+    gcp: "SSD persistent",
+    azure: "Premium SSD",
+  });
+
+  /* The one-line `shape` under each option tier named AWS products on all
+     three clouds -- "S3 Bucket", "NAT Gateway", "CloudFront CDN" -- so a
+     GCP or Azure option card summarised itself with Amazon services. */
+  const objectStoreName = perCloud(cloud, {
+    aws: "S3 Bucket",
+    gcp: "Cloud Storage Bucket",
+    azure: "Blob Container",
+  });
+  const natName = perCloud(cloud, {
+    aws: "NAT Gateway",
+    gcp: "Cloud NAT",
+    azure: "NAT Gateway",
+  });
+  const cdnName = perCloud(cloud, {
+    aws: "CloudFront CDN",
+    gcp: "Cloud CDN",
+    azure: "Front Door CDN",
+  });
 
   const isHighBudget = profile.budget >= 2000;
   const isConstrained = profile.budget <= 600;
@@ -196,7 +355,7 @@ export function buildFallbackRecommendation(
         sku: `compute:${tier === "Cheapest" ? pricing.cheapest.compute : pricing.optimized.compute}`,
         detail: isMultiAz ? "Auto-scaling cluster (min 2, max 6 instances)" : "Single node (1 instance)",
         priced: true,
-        optimized_by: ["Graviton ARM64", "Spot Instances"],
+        optimized_by: [`${armFamily} ARM64`, "Spot Instances"],
         because: "Processes real-time API transactions and business logic",
       },
     ];
@@ -208,7 +367,11 @@ export function buildFallbackRecommendation(
         kind: "cache",
         monthly_usd: 26.80,
         share: 0.05,
-        sku: "redis:cache.t4g.micro",
+        sku: perCloud(cloud, {
+          aws: "elasticache:cache.t4g.micro",
+          gcp: "memorystore:basic-1gb",
+          azure: "redis:Basic C0",
+        }),
         detail: "In-memory sub-millisecond session & inventory cache",
         priced: true,
         optimized_by: ["Data Tiering"],
@@ -218,12 +381,12 @@ export function buildFallbackRecommendation(
 
     nodes.push({
       id: "database",
-      label: cloud === "aws" ? `Amazon RDS ${profile.engine.toUpperCase()} (${isMultiAz ? "Multi-AZ" : "Single-AZ"})` : cloud === "gcp" ? `Cloud SQL for ${profile.engine.toUpperCase()}` : `Azure Database for ${profile.engine.toUpperCase()}`,
+      label: `${dbService} (${isMultiAz ? "Multi-AZ" : "Single-AZ"})`,
       kind: "database",
       monthly_usd: tier === "Cheapest" ? pricing.cheapest.dbMonthly : tier === "Most reliable" ? pricing.reliable.dbMonthly : pricing.optimized.dbMonthly,
       share: 0.42,
       sku: `rds:${profile.engine}-${isMultiAz ? "multi-az" : "single-az"}`,
-      detail: `${profile.storageGb} GB GP3 storage · automated backups`,
+      detail: `${profile.storageGb} GB ${dbDiskName} storage · automated backups`,
       priced: true,
       optimized_by: ["Reserved Capacity", "IOPS Autoscale"],
       because: "Durable ACID storage for transactions, inventory, and accounts",
@@ -232,7 +395,7 @@ export function buildFallbackRecommendation(
     if (hasReplica) {
       nodes.push({
         id: "database_replica",
-        label: cloud === "aws" ? "Amazon RDS Read Replica" : cloud === "gcp" ? "Cloud SQL Read Replica" : "Azure Read Replica",
+        label: `${dbService} Read Replica`,
         kind: "database_replica",
         monthly_usd: 88.50,
         share: 0.15,
@@ -277,7 +440,7 @@ export function buildFallbackRecommendation(
       monthly_usd: 8.00,
       share: 0.02,
       sku: "kms:cmk",
-      detail: "Envelope encryption for RDS, S3, and secrets",
+      detail: "Envelope encryption for the database, object storage and secrets",
       priced: true,
       optimized_by: ["Shared CMK"],
       because: "Provides cryptographic isolation and compliance",
@@ -291,7 +454,7 @@ export function buildFallbackRecommendation(
         monthly_usd: 4.00,
         share: 0.01,
         sku: "secrets:rotation",
-        detail: "Automated credential rotation for RDS and API credentials",
+        detail: "Automated rotation of database and API credentials",
         priced: true,
         optimized_by: ["Secrets Stash"],
         because: "Prevents hardcoded credentials and enables zero-downtime rotation",
@@ -342,24 +505,30 @@ export function buildFallbackRecommendation(
     if (isHighBudget && tier === "Most optimized") {
       nodes.push({
         id: "database@standby",
-        label: cloud === "aws" ? "Amazon RDS Standby (second region)" : "Cloud SQL Standby (second region)",
+        label: `${dbService} ${cloud === "azure" ? "Geo-Replica" : "Standby"} (second region)`,
         kind: "database@standby",
         monthly_usd: 126.40,
         share: 0.15,
         sku: "rds:standby",
-        detail: "Warm standby database replica in ap-south-2 (Hyderabad)",
+        /* The DR region was hardcoded to ap-south-2 (Hyderabad), which is
+           an AWS region. Azure and GCP plans claimed to replicate into it. */
+        detail: `Warm standby database replica in ${drRegionName}`,
         priced: true,
         optimized_by: ["Cross-Region DR"],
-        because: "Provides business continuity if primary region ap-south-1 fails",
+        because: `Provides business continuity if primary region ${region} fails`,
       });
       nodes.push({
         id: "storage@standby",
-        label: cloud === "aws" ? "Amazon S3 DR Backup Vault (second region)" : "Cloud Storage DR Vault",
+        label: perCloud(cloud, {
+          aws: "Amazon S3 DR Backup Vault (second region)",
+          gcp: "Cloud Storage DR Vault",
+          azure: "Azure Blob Storage DR Vault",
+        }),
         kind: "storage@standby",
         monthly_usd: 18.20,
         share: 0.03,
         sku: "s3:dr-vault",
-        detail: "Cross-region backup replication in ap-south-2 (Hyderabad)",
+        detail: `Cross-region backup replication in ${drRegionName}`,
         priced: true,
         optimized_by: ["Cross-Region Copy"],
         because: "Encrypted off-site disaster recovery replica of catalog & orders",
@@ -384,7 +553,7 @@ export function buildFallbackRecommendation(
       edges.push({ source: "compute", target: "database_replica", label: "Read Traffic", kind: "flow" });
     }
 
-    edges.push({ source: "compute", target: "storage", label: "REST S3 API", kind: "flow" });
+    edges.push({ source: "compute", target: "storage", label: objectStoreApi, kind: "flow" });
     edges.push({ source: "database", target: "kms", label: "Envelope Encrypt", kind: "attaches" });
 
     if (tier !== "Cheapest") {
@@ -408,7 +577,7 @@ export function buildFallbackRecommendation(
 
     return [
       {
-        label: `${cloud === "aws" ? "Amazon RDS" : cloud === "gcp" ? "Cloud SQL" : "Azure SQL"} (${profile.engine.toUpperCase()}${isMultiAz ? " Multi-AZ" : " Single-AZ"})`,
+        label: `${dbService} (${isMultiAz ? "Multi-AZ" : "Single-AZ"})`,
         sku: `rds:${profile.engine}`,
         unit: "hours",
         unit_price: isMultiAz ? 0.304 : 0.158,
@@ -418,7 +587,11 @@ export function buildFallbackRecommendation(
         group_label: "Databases",
       },
       {
-        label: `${cloud === "aws" ? "VPC NAT Gateway & Network Egress" : "Virtual Network Egress"}`,
+        label: perCloud(cloud, {
+          aws: "VPC NAT Gateway & Network Egress",
+          gcp: "Cloud NAT & Network Egress",
+          azure: "Virtual Network NAT & Egress",
+        }),
         sku: "vpc:nat-gateway",
         unit: "GB + hours",
         unit_price: 0.05,
@@ -428,7 +601,11 @@ export function buildFallbackRecommendation(
         group_label: "Networking",
       },
       {
-        label: `${cloud === "aws" ? "ECS Fargate & Compute Cluster" : "Compute Engine Cluster"} (${computeTier.compute})`,
+        label: `${perCloud(cloud, {
+          aws: "ECS Fargate & Compute Cluster",
+          gcp: "Compute Engine Cluster",
+          azure: "Azure Virtual Machine Scale Set",
+        })} (${computeTier.compute})`,
         sku: `compute:${computeTier.compute}`,
         unit: "vCPU-hours",
         unit_price: 0.045,
@@ -438,7 +615,11 @@ export function buildFallbackRecommendation(
         group_label: "Compute",
       },
       {
-        label: `${cloud === "aws" ? "Amazon S3 Standard Storage" : "Cloud Storage Standard"} (${profile.storageGb} GB)`,
+        label: `${perCloud(cloud, {
+          aws: "Amazon S3 Standard Storage",
+          gcp: "Cloud Storage Standard",
+          azure: "Azure Blob Storage (Hot)",
+        })} (${profile.storageGb} GB)`,
         sku: "s3:standard",
         unit: "GB-month",
         unit_price: 0.023,
@@ -448,7 +629,11 @@ export function buildFallbackRecommendation(
         group_label: "Storage",
       },
       {
-        label: `${cloud === "aws" ? "AWS KMS & CloudWatch Observability" : "Security & Monitoring"}`,
+        label: perCloud(cloud, {
+          aws: "AWS KMS & CloudWatch Observability",
+          gcp: "Cloud KMS & Cloud Monitoring",
+          azure: "Key Vault & Azure Monitor",
+        }),
         sku: "mgmt:observability",
         unit: "units",
         unit_price: 1.0,
@@ -463,12 +648,12 @@ export function buildFallbackRecommendation(
   const techniques: Technique[] = [
     {
       id: "arm-graviton",
-      name: "Graviton ARM64 Compute Adoption",
+      name: `${armFamily} ARM64 Compute Adoption`,
       category: "Compute",
       summary: "Delivers 20% lower cost per vCPU compared to legacy x86 architectures.",
       obviousness: "Standard",
       confidence: "High",
-      tool: "AWS Compute Optimizer",
+      tool: advisorTool,
       tool_url: null,
       tradeoffs: ["Recompilation required for compiled binaries"],
       saved_monthly_usd: 18.4,
@@ -483,9 +668,13 @@ export function buildFallbackRecommendation(
       summary: "Eliminates business-hour downtime by failing over automatically in under 60 seconds.",
       obviousness: "Best Practice",
       confidence: "High",
-      tool: "RDS Multi-AZ",
+      tool: perCloud(cloud, {
+        aws: "RDS Multi-AZ",
+        gcp: "Cloud SQL HA configuration",
+        azure: "Zone-redundant HA",
+      }),
       tool_url: null,
-      tradeoffs: ["Doubles base RDS hourly instance rate"],
+      tradeoffs: ["Doubles the base database hourly instance rate"],
       saved_monthly_usd: 0,
       versus_sku: null,
       reasons: ["Essential for meeting zero business-hour downtime SLA"],
@@ -493,12 +682,12 @@ export function buildFallbackRecommendation(
     },
     {
       id: "s3-lifecycle",
-      name: "S3 Lifecycle to Infrequent Access",
+      name: `${objectStoreShort} Lifecycle to ${coldTierName}`,
       category: "Storage",
       summary: "Transitions unread catalog assets after 90 days, cutting storage costs by 40%.",
       obviousness: "Standard",
       confidence: "High",
-      tool: "S3 Intelligent-Tiering",
+      tool: tieringTool,
       tool_url: null,
       tradeoffs: ["Per-object monitoring fee"],
       saved_monthly_usd: 8.2,
@@ -526,7 +715,7 @@ export function buildFallbackRecommendation(
         { label: "Storage", value: `${profile.storageGb} GB` },
       ],
       steady_monthly_usd: pricing.cheapest.monthly * 0.85,
-      shape: `1x ${pricing.cheapest.compute} · Single-AZ ${profile.engine} · S3 Bucket`,
+      shape: `1x ${pricing.cheapest.compute} · Single-AZ ${profile.engine} · ${objectStoreName}`,
       items: createLineItems("Cheapest"),
       missing: [],
       measured_saving_usd: 59.08,
@@ -556,7 +745,7 @@ export function buildFallbackRecommendation(
         { label: "Storage", value: `${profile.storageGb} GB` },
       ],
       steady_monthly_usd: pricing.reliable.monthly * 0.88,
-      shape: `Auto-scaling ${pricing.reliable.compute} · Multi-AZ ${profile.engine} · NAT Gateway`,
+      shape: `Auto-scaling ${pricing.reliable.compute} · Multi-AZ ${profile.engine} · ${natName}`,
       items: createLineItems("Most reliable"),
       missing: [],
       measured_saving_usd: 115.76,
@@ -584,10 +773,10 @@ export function buildFallbackRecommendation(
         { label: "Compute", value: `Cluster ${pricing.optimized.compute}` },
         { label: "Cache", value: "Redis ElastiCache" },
         { label: "Database", value: `Multi-AZ ${profile.engine} + Replica` },
-        { label: "Storage", value: `${profile.storageGb} GB S3` },
+        { label: "Storage", value: `${profile.storageGb} GB ${objectStoreShort}` },
       ],
       steady_monthly_usd: pricing.optimized.monthly * 0.82,
-      shape: `Cluster ${pricing.optimized.compute} · Redis · Multi-AZ ${profile.engine} · CloudFront CDN`,
+      shape: `Cluster ${pricing.optimized.compute} · Redis · Multi-AZ ${profile.engine} · ${cdnName}`,
       items: createLineItems("Most optimized"),
       missing: [],
       measured_saving_usd: 120.84,
@@ -626,7 +815,7 @@ export function buildFallbackRecommendation(
     },
   ];
 
-  return {
+  return localizeSkus({
     goal: desc.slice(0, 100),
     region: regionName,
     options,
@@ -643,5 +832,5 @@ export function buildFallbackRecommendation(
     provider: cloud,
     criticality: profile.isFintech ? "CRITICAL" : profile.isRetail ? "HIGH" : "MEDIUM",
     cheapest_compliant: "Most reliable",
-  };
+  } satisfies Recommendation, cloud);
 }
