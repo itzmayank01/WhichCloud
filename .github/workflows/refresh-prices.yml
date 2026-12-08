@@ -76,6 +76,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # FIRST, before checkout and a multi-minute install, because this is
+      # the step that has actually been failing. The secret was never set
+      # after this workflow was added, so every Sunday run since has spent
+      # a couple of minutes installing the package and then stopped at the
+      # guard below -- and because the message only appeared that far into
+      # the log, the run read as "the ingest is broken" rather than "nobody
+      # gave it a database". It is a precondition, so it is checked like
+      # one: no secret, no run, in five seconds, saying exactly that.
+      - name: Require the database secret
+        env:
+          # Same variable the service reads — see backend/.env.example and
+          # the WHICHCLOUD_DSN entry in render.yaml. Set it as a repository
+          # secret holding the same Neon connection string Render uses:
+          #   gh secret set WHICHCLOUD_DSN --repo <owner>/<repo>
+          WHICHCLOUD_DSN: ${{ secrets.WHICHCLOUD_DSN }}
+        run: |
+          if [ -z "$WHICHCLOUD_DSN" ]; then
+            echo "::error::WHICHCLOUD_DSN secret is not set — nothing to ingest into. Set it to the same Neon connection string Render's WHICHCLOUD_DSN holds: gh secret set WHICHCLOUD_DSN"
+            exit 1
+          fi
+          echo "WHICHCLOUD_DSN is set."
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -91,14 +113,8 @@ jobs:
       - name: Ingest
         working-directory: backend
         env:
-          # Same variable the service reads — see backend/.env.example.
-          # Set this as a repository secret pointing at the Neon database.
           WHICHCLOUD_DSN: ${{ secrets.WHICHCLOUD_DSN }}
         run: |
-          if [ -z "$WHICHCLOUD_DSN" ]; then
-            echo "::error::WHICHCLOUD_DSN secret is not set — nothing to ingest into."
-            exit 1
-          fi
           python scripts/ingest_prices.py --region india --provider all \
             ${{ inputs.force && '--force' || '' }}
 
