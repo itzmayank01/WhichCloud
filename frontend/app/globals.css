@@ -283,6 +283,19 @@ body {
 
 /* The live price ticker. One strip is duplicated, so translating by exactly
    half the track returns to an identical frame and the loop is invisible. */
+/* The nav scrim. Appears over the page when the menu opens, so the panel
+   reads as a layer rather than as more page. Guarded by motion-safe: at the
+   call site. */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes ticker {
   from {
     transform: translateX(0);

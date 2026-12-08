@@ -23,6 +23,12 @@ export default function PlanPage() {
   const [error, setError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
+  /* Where the plan appears. Same reason as the estimate workbench: the
+     result renders below the input and the button sits near the fold, so
+     pressing it looked like nothing happened. The scroll fires when the
+     request is SENT, not when it returns, so there is something to look at
+     for the several seconds the planner takes. */
+  const resultRef = useRef<HTMLDivElement | null>(null);
 
   async function run() {
     abortRef.current?.abort();
@@ -35,6 +41,15 @@ export default function PlanPage() {
     setError("");
     setPlan(null);
     setGeneratedAt(null);
+    requestAnimationFrame(() => {
+      const reduceMotion = window.matchMedia?.(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      resultRef.current?.scrollIntoView({
+        behavior: reduceMotion ? "auto" : "smooth",
+        block: "start",
+      });
+    });
     try {
       // The route spends an estimate from the caller's allowance, so it has
       // to know who is asking: without the token a subscriber is billed
@@ -114,8 +129,38 @@ export default function PlanPage() {
         )}
       </section>
 
+      {busy && (
+        <div
+          ref={resultRef}
+          data-testid="plan-skeleton"
+          aria-busy="true"
+          className="flex flex-col gap-4 scroll-mt-6"
+        >
+          <p role="status" className="font-mono text-xs text-ink-3">
+            Reading the description and pricing three options…
+          </p>
+          <div className="animate-pulse rounded-xl border border-line bg-surface p-6">
+            <div className="h-3 w-40 rounded bg-ink-3/15" />
+            <div className="mt-4 h-2.5 w-full rounded bg-ink-3/10" />
+            <div className="mt-2 h-2.5 w-4/5 rounded bg-ink-3/10" />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[0, 1, 2].map((i) => (
+              <div
+                key={i}
+                className="animate-pulse rounded-xl border border-line bg-surface p-4"
+                style={{ animationDelay: `${i * 120}ms` }}
+              >
+                <div className="h-3 w-20 rounded bg-ink-3/15" />
+                <div className="mt-3 h-6 w-24 rounded bg-ink-3/20" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {plan && (
-        <>
+        <div ref={resultRef} className="flex flex-col gap-8 scroll-mt-6">
           {generatedAt && (
             <div data-testid="generated-for-stamp" className="font-mono text-xs text-ink-3">
               Generated for: {plannedDescription.slice(0, 60)}
@@ -123,7 +168,7 @@ export default function PlanPage() {
             </div>
           )}
           <PlanView plan={plan} description={plannedDescription} />
-        </>
+        </div>
       )}
     </main>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { TerraformLogo } from "@/components/Logo";
@@ -27,6 +27,8 @@ const LINKS = [
 export function MobileNav() {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
+  const panelRef = useRef<HTMLElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
 
   // A route change means a link was just followed -- close behind it,
   // otherwise the panel is still open over whatever page it navigated to.
@@ -34,9 +36,45 @@ export function MobileNav() {
     setOpen(false);
   }, [pathname]);
 
+  /* Every other way out of this menu.
+     Opening it and changing your mind had no exit: Escape did nothing,
+     clicking the page did nothing, and the only two things that closed it
+     were the X -- a 36px target you have to go back up and find -- and
+     following a link, which is not "changing your mind", it is giving up
+     and going somewhere. On a phone the panel covers most of the screen,
+     so the reader was left tapping page content they could see but could
+     not reach. Both of these are what everyone expects a menu to do, and
+     doing neither reads as the menu being broken. */
+  useEffect(() => {
+    if (!open) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as globalThis.Node | null;
+      /* The toggle button is excluded so its own click is not counted as
+         "outside" and closed here, only to be reopened by its onClick. */
+      if (panelRef.current?.contains(target ?? null)) return;
+      if (buttonRef.current?.contains(target ?? null)) return;
+      setOpen(false);
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    /* pointerdown, not click: it fires before the page underneath can act
+       on the same press, so dismissing the menu does not also trigger
+       whatever happened to be under your finger. */
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [open]);
+
   return (
     <div className="min-[1200px]:hidden">
       <button
+        ref={buttonRef}
         onClick={() => setOpen((v) => !v)}
         aria-label={open ? "Close menu" : "Open menu"}
         aria-expanded={open}
@@ -53,10 +91,25 @@ export function MobileNav() {
         )}
       </button>
 
+      {/* Dims the page under the panel. Without it the menu read as part of
+          the page rather than over it, and there was no visible sign that
+          the content behind had stopped being the thing you were using.
+          aria-hidden because the escape routes above are the real ones --
+          this is appearance, not a second control. */}
+      {open && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 top-14 z-20 bg-canvas/70 backdrop-blur-[2px] motion-safe:animate-[fadeIn_120ms_ease-out]"
+        />
+      )}
+
       {open && (
         <nav
+          ref={panelRef}
           aria-label="Main"
-          className="fixed inset-x-0 top-14 z-30 flex flex-col gap-1 border-b border-line bg-canvas px-4 py-3 text-[14.5px] shadow-lg"
+          /* max-h + overflow so a short phone in landscape can still reach
+             the last item instead of the list running off the screen. */
+          className="fixed inset-x-0 top-14 z-30 flex max-h-[calc(100dvh-3.5rem)] flex-col gap-1 overflow-y-auto border-b border-line bg-canvas px-4 py-3 text-[14.5px] shadow-lg"
         >
           {LINKS.map((l) => (
             <Link
