@@ -23,6 +23,7 @@ import {
 } from "@/components/architecture/ArchitectureGraph";
 import { buildFallbackRecommendation } from "@/lib/fallbackRecommendation";
 import { Inspector } from "@/components/workspace/Inspector";
+import { AllowanceNotice } from "@/components/ui/AllowanceNotice";
 import { TerraformLogo, CostReportsIcon } from "@/components/Logo";
 
 interface ArchitectureItem {
@@ -845,30 +846,27 @@ resource "whichcloud_cost_report" "ai_curated_report" {
       {/* The export's refusal, said in the page instead of a native dialog.
           A plan limit offers the upgrade; a 401 says to sign in; anything
           else states what went wrong. */}
-      {(zipUpgrade || zipError) && (
-        <div
-          role="alert"
-          className={`flex flex-wrap items-center gap-3 border-b px-5 py-2.5 text-[12.5px] ${
-            zipUpgrade
-              ? "border-accent/30 bg-accent/5 text-ink"
-              : "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
-          }`}
-        >
-          <span>{zipUpgrade ? zipUpgrade.detail : zipError}</span>
-          {zipUpgrade && (
-            <Link
-              href={zipUpgrade.upgrade_url}
-              className="rounded-lg bg-accent px-3 py-1 text-[12px] font-semibold text-canvas transition-opacity hover:opacity-90"
-            >
-              Upgrade to {zipUpgrade.plan_name}
-            </Link>
-          )}
+      {zipUpgrade && (
+        <div className="border-b border-line px-5 py-2.5">
+          <AllowanceNotice upgrade={zipUpgrade} />
           <button
             type="button"
-            onClick={() => {
-              setZipUpgrade(null);
-              setZipError(null);
-            }}
+            onClick={() => setZipUpgrade(null)}
+            className="mt-1.5 text-[12px] text-ink-3 underline-offset-2 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {zipError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2.5 text-[12.5px] text-amber-800 dark:text-amber-200"
+        >
+          <span>{zipError}</span>
+          <button
+            type="button"
+            onClick={() => setZipError(null)}
             className="ml-auto text-[12px] text-ink-3 underline-offset-2 hover:underline"
           >
             Dismiss
@@ -955,28 +953,20 @@ resource "whichcloud_cost_report" "ai_curated_report" {
           </div>
         </div>
 
-        {/* Two different refusals, and they do not get the same button. A
-            plan limit is settled -- retrying spends nothing and changes
-            nothing -- so it reads as an offer and links where the API said
-            to go. Anything else may well be transient, and keeps Retry. */}
-        {error && (
-          <div
-            role="alert"
-            className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[12px] ${
-              loadUpgrade
-                ? "border-accent/40 bg-accent/5 text-ink"
-                : "border-red-300 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
-            }`}
-          >
-            <span>{loadUpgrade ? loadUpgrade.detail : error}</span>
-            {loadUpgrade ? (
-              <Link
-                href={loadUpgrade.upgrade_url}
-                className="rounded-md bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-canvas transition-opacity hover:opacity-90"
-              >
-                Upgrade to {loadUpgrade.plan_name}
-              </Link>
-            ) : (
+        {/* Two different refusals, and they do not get the same treatment.
+            A plan limit is settled -- retrying spends nothing and changes
+            nothing -- so it is an offer, and AllowanceNotice decides whether
+            the way forward is signing in or upgrading. Anything else may
+            well be transient, and keeps Retry. */}
+        {loadUpgrade ? (
+          <AllowanceNotice upgrade={loadUpgrade} className="mt-2" />
+        ) : (
+          error && (
+            <div
+              role="alert"
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12px] text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+            >
+              <span>{error}</span>
               <button
                 type="button"
                 onClick={() => setSubmitNonce((n) => n + 1)}
@@ -984,8 +974,8 @@ resource "whichcloud_cost_report" "ai_curated_report" {
               >
                 Retry
               </button>
-            )}
-          </div>
+            </div>
+          )
         )}
 
         {/* Quick-Switch Example Workload Chips */}

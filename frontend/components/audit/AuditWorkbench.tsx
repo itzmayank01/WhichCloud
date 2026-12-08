@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { SignInButton } from "@clerk/nextjs";
+import { AllowanceNotice } from "@/components/ui/AllowanceNotice";
 import {
   api,
   money,
@@ -178,17 +178,7 @@ export function AuditWorkbench() {
         </label>
       )}
 
-      {upgrade && (
-        <div className="rounded-xl border border-accent/40 bg-accent/5 p-4 text-sm leading-relaxed text-ink">
-          <p>{upgrade.detail}</p>
-          <Link
-            href={upgrade.upgrade_url}
-            className="mt-3 inline-block rounded-lg bg-accent px-4 py-2 text-[13px] font-semibold text-canvas transition-opacity hover:opacity-90"
-          >
-            Upgrade to {upgrade.plan_name}
-          </Link>
-        </div>
-      )}
+      {upgrade && <AllowanceNotice upgrade={upgrade} />}
 
       {error && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm leading-relaxed text-red-800">

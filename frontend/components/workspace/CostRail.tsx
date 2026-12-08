@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import {
   money,
   type ArchetypeChoice,
@@ -14,6 +13,7 @@ import {
 } from "@/lib/api";
 import { PROVIDER_SERVICES } from "@/lib/providerServices";
 import { Notices } from "@/components/workspace/Notices";
+import { AllowanceNotice } from "@/components/ui/AllowanceNotice";
 
 /**
  * The rail beside the canvas: what was asked, what it costs, and why.
@@ -246,6 +246,14 @@ function PanelError({
 }) {
   const { lead, detail, evidence } = splitRefusal(text);
   const offer = onPick ? (choices ?? []) : [];
+
+  /* A plan limit is not a refusal of the description, so it does not go
+     through the refusal splitter or wear the caution panel. The workload
+     was fine; the allowance ran out. See AllowanceNotice. */
+  if (upgrade) {
+    return <AllowanceNotice upgrade={upgrade} className="mt-2.5" />;
+  }
+
   return (
     <div
       role="status"
@@ -277,19 +285,6 @@ function PanelError({
         <p className="mt-1.5 pl-[22px] font-mono text-[11px] text-ink-3">
           {evidence}
         </p>
-      )}
-      {upgrade && (
-        <div className="mt-2.5 pl-[22px]">
-          <Link
-            href={upgrade.upgrade_url}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11.5px] font-semibold text-canvas transition-opacity hover:opacity-90"
-          >
-            Upgrade to {upgrade.plan_name}
-          </Link>
-          <p className="mt-1.5 text-[11px] text-ink-3">
-            Your allowance resets at the start of next month.
-          </p>
-        </div>
       )}
       {offer.length > 0 && (
         <div className="mt-2.5 pl-[22px]">
