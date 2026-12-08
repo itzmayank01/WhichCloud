@@ -255,6 +255,12 @@ export default function EnvironmentsPage() {
   const [environments, setEnvironments] = useState<IacEnvironmentRecord[]>(BLUEPRINT);
   const [selectedEnvName, setSelectedEnvName] = useState("dev");
   const [tfFiles, setTfFiles] = useState<Record<string, string>>({});
+  /* "Loading…" that never resolves is the worst thing a panel can say, and
+     this one said it for months: the module tree was missing from the
+     deployed image, so the fetch 404'd and nothing ever replaced the
+     placeholder. Fixed in the image, but the panel still has to be able to
+     admit it when the request does not come back. */
+  const [tfError, setTfError] = useState<string | null>(null);
   const [selectedTfFile, setSelectedTfFile] = useState("terraform.tfvars");
   const [hoursPerWeek, setHoursPerWeek] = useState(50);
   const [copied, setCopied] = useState(false);
@@ -283,12 +289,15 @@ export default function EnvironmentsPage() {
         if (controller.signal.aborted) return;
         const files = res.files || {};
         setTfFiles(files);
+        setTfError(Object.keys(files).length === 0 ? "empty" : null);
         if (!files[selectedTfFile]) {
           setSelectedTfFile(Object.keys(files)[0] ?? "terraform.tfvars");
         }
       })
       .catch((err) => {
-        if (!controller.signal.aborted) console.error("Could not fetch Terraform files", err);
+        if (controller.signal.aborted) return;
+        console.error("Could not fetch Terraform files", err);
+        setTfError(err instanceof Error ? err.message : String(err));
       });
     return () => controller.abort();
     // selectedTfFile is read, not tracked: changing the open file must not refetch.
@@ -355,6 +364,7 @@ export default function EnvironmentsPage() {
   const selectEnvironment = (name: string) => {
     if (name === selectedEnvName) return;
     setTfFiles({});
+    setTfError(null);
     setSelectedEnvName(name);
   };
 
@@ -734,7 +744,9 @@ export default function EnvironmentsPage() {
           <div className="flex flex-col md:flex-row">
             <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line p-2 md:w-48 md:flex-col md:gap-0.5 md:overflow-visible md:border-b-0 md:border-r">
               {Object.keys(tfFiles).length === 0 ? (
-                <div className="px-2 py-1.5 font-mono text-[11.5px] text-ink-3">Loading…</div>
+                <div className="px-2 py-1.5 font-mono text-[11.5px] text-ink-3">
+                  {tfError ? "unavailable" : "Loading…"}
+                </div>
               ) : (
                 Object.keys(tfFiles)
                   .sort()
@@ -755,9 +767,21 @@ export default function EnvironmentsPage() {
               )}
             </div>
 
-            <pre className="max-h-[420px] min-w-0 flex-1 overflow-auto bg-sunk p-4 font-mono text-[11.5px] leading-relaxed text-ink-2">
-              {tfFiles[selectedTfFile] ?? "Loading…"}
-            </pre>
+            {tfError ? (
+              <div className="min-w-0 flex-1 bg-sunk p-4 text-[12.5px] leading-relaxed text-ink-2">
+                <p className="font-medium text-ink">The module tree did not load.</p>
+                <p className="mt-1 text-ink-3">
+                  The service that serves these files did not answer. The download button
+                  above goes straight to it, so it is worth a try; otherwise the same
+                  modules are in the repository under{" "}
+                  <code className="font-mono text-[11.5px]">terraform/</code>.
+                </p>
+              </div>
+            ) : (
+              <pre className="max-h-[420px] min-w-0 flex-1 overflow-auto bg-sunk p-4 font-mono text-[11.5px] leading-relaxed text-ink-2">
+                {tfFiles[selectedTfFile] ?? "Loading…"}
+              </pre>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-canvas px-4 py-3">
