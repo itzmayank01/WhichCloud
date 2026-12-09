@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { useAuth } from "@clerk/nextjs";
 import { useEffect, useRef, useState } from "react";
 
 /**
@@ -35,6 +36,12 @@ const ROTATE_MS = 3800;
 
 export function HeroPrompt() {
   const router = useRouter();
+  /* Where the sentence goes depends on who is asking.
+     /estimate is the signed-out page; a signed-in reader has the same box
+     in their Workspace, with the canvas, the saving and the rest attached
+     to it. Sending them to /estimate meant their own version of this page
+     sat one click away with an empty box in it. */
+  const { isLoaded, isSignedIn } = useAuth();
   const [value, setValue] = useState("");
   const [index, setIndex] = useState(0);
   const [focused, setFocused] = useState(false);
@@ -60,9 +67,14 @@ export function HeroPrompt() {
       inputRef.current?.focus();
       return;
     }
-    /* `run=1` tells the workbench to price it on arrival rather than
-       landing on a filled-in box the reader has to submit a second time. */
-    router.push(`/estimate?describe=${encodeURIComponent(text)}&run=1`);
+    /* `run=1` means price it on arrival rather than landing on a filled-in
+       box the reader has to submit a second time.
+
+       While Clerk is still loading we do not know who this is, so aim at
+       /estimate: it works for everyone, whereas /dashboard would bounce a
+       signed-out reader through a sign-in they never asked for. */
+    const destination = isLoaded && isSignedIn ? "/dashboard" : "/estimate";
+    router.push(`${destination}?describe=${encodeURIComponent(text)}&run=1`);
   }
 
   return (

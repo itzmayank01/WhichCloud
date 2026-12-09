@@ -9,7 +9,23 @@ export const metadata = {
   description: "Describe what you need and get a costed, drawn architecture.",
 };
 
-export default async function DashboardPage() {
+/* The description the reader typed somewhere else, usually the hero box on
+   the landing page. Signed-in visitors are sent here rather than to
+   /estimate, because this is their version of that page -- and arriving at
+   an empty "Describe your app" box, having just typed the description into
+   an identical box one click earlier, reads as the product having dropped
+   it.
+
+   Read as a prop here rather than with useSearchParams in the client: this
+   route is already dynamic (it calls auth()), so there is nothing to lose,
+   and it keeps the workspace free of a Suspense boundary it would otherwise
+   need. Note the Promise -- searchParams is awaited in this version of
+   Next. */
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   /* A second check, behind the matcher in proxy.ts rather than instead of it.
      Clerk now deprecates `createRouteMatcher` on the grounds that a path
      matcher can diverge from how Next actually routes a request, leaving a
@@ -28,5 +44,17 @@ export default async function DashboardPage() {
      application view -- the canvas is sized from the viewport, so a page
      container with its own max-width and vertical padding would be taking
      the space the diagram exists to use. */
-  return <WorkspaceView name={name} />;
+  const params = await searchParams;
+  const handed = typeof params.describe === "string" ? params.describe.trim() : "";
+  /* `run=1` means price it on arrival. Without it the text is filled in and
+     left for the reader to send, which is what a shared link should do. */
+  const runOnArrival = params.run === "1" && handed !== "";
+
+  return (
+    <WorkspaceView
+      name={name}
+      initialDescription={handed}
+      autoRun={runOnArrival}
+    />
+  );
 }

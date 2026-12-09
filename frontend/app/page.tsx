@@ -7,7 +7,6 @@ import { Reveal } from "@/components/landing/Reveal";
 import { CountUp } from "@/components/landing/CountUp";
 import { AskDemoSection } from "@/components/landing/AskDemoSection";
 import { PipelineSection } from "@/components/landing/PipelineSection";
-import { HeroFreshness } from "@/components/landing/HeroFreshness";
 import { HeroPrompt } from "@/components/landing/HeroPrompt";
 import { HeroShowcaseSection } from "@/components/landing/HeroShowcaseSection";
 import { ShimmerBlock } from "@/components/ui/ShimmerBlock";
@@ -203,17 +202,21 @@ export default function Home() {
           </Link>
         </div>
 
-        {/* Suspended so the heading still paints without waiting on /health,
-            with the same line minus the timestamp as the fallback. */}
-        <Suspense
-          fallback={
-            <p className="mt-6 font-mono text-[13px] text-ink-3 font-medium">
-              Prices fetched from AWS, Azure and Google · computed, not guessed
-            </p>
-          }
-        >
-          <HeroFreshness />
-        </Suspense>
+        {/* The hero's freshness line ("Prices from AWS, Azure and Google ·
+            refreshed N days ago") was removed at the user's request.
+
+            Keep in mind what it was doing: it is the only place the landing
+            page said how old the catalog is, and it renders that age in
+            orange once it grows. It currently reads 85 days because the
+            production ingest has never run -- the GitHub Actions workflow
+            stops at its WHICHCLOUD_DSN guard. Removing the line hides that;
+            it does not change it. The same age is still shown on /prices,
+            which is the page the claim actually rests on.
+
+            HeroFreshness is left in the tree (components/landing) so this
+            can be put back in one line once the catalog is current, where
+            it reads "refreshed 2 days ago" and argues for the product
+            rather than against it. */}
       </section>
 
       {/* the product, as three panels, directly under the hero */}

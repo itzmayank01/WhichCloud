@@ -258,11 +258,25 @@ function DownloadTerraformButton({
  *  either lands inside this or fails with a message. Keep the two numbers
  *  together -- a bar that fills toward a deadline the server does not
  *  actually enforce is worse than no bar at all. */
-export function WorkspaceView({ name }: { name: string | null }) {
+export function WorkspaceView({
+  name,
+  /* Handed in from the URL by app/dashboard/page.tsx, so a description typed
+     in the hero box arrives filled in here instead of the reader meeting an
+     empty box one click after typing into an identical one. */
+  initialDescription = "",
+  autoRun = false,
+}: {
+  name: string | null;
+  initialDescription?: string;
+  autoRun?: boolean;
+}) {
   /* Metered per owner. Without this the call lands on the shared anonymous
      allowance regardless of who is signed in -- see lib/api.ts's describe. */
   const { getToken } = useAuth();
-  const [description, setDescription] = useState("");
+  /* Seeded in useState rather than set from an effect: `ask()` reads this
+     state, so setting it afterwards would have the auto-run below fire
+     against an empty string and price the EXAMPLE instead. */
+  const [description, setDescription] = useState(initialDescription);
   const [asked, setAsked] = useState("");
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
   const [result, setResult] = useState<Recommendation | null>(null);
@@ -317,7 +331,10 @@ export function WorkspaceView({ name }: { name: string | null }) {
     try {
       const cachedDesc = sessionStorage.getItem("whichcloud:active_description");
       const cachedCloud = sessionStorage.getItem("whichcloud:active_cloud") as CloudId | null;
-      if (cachedDesc) setDescription(cachedDesc);
+      /* A description in the URL beats a cached one. The reader typed it
+         seconds ago; the cache could be from last week, and silently
+         replacing what they just wrote is the worse failure of the two. */
+      if (cachedDesc && !initialDescription) setDescription(cachedDesc);
       if (cachedCloud === "aws" || cachedCloud === "gcp" || cachedCloud === "azure") {
         setCloud(cachedCloud);
       }
@@ -325,6 +342,21 @@ export function WorkspaceView({ name }: { name: string | null }) {
       // ignore
     }
   }, []);
+
+  /* Price the handed-in description once, on arrival.
+     Keyed on the text so a second visit with a different one runs again
+     while React Strict Mode's double-invoke in development does not. `ask`
+     is intentionally not a dependency: it is redeclared every render, and
+     depending on it would re-fire this on every state change the answer
+     itself causes. */
+  const autoRanFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!autoRun || !initialDescription) return;
+    if (autoRanFor.current === initialDescription) return;
+    autoRanFor.current = initialDescription;
+    void ask();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRun, initialDescription]);
 
   // NOTE the guard on `overrideCloud`. This is passed to onAsk, and a click
   // handler receives the event as its first argument -- so an unguarded
