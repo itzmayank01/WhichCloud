@@ -337,10 +337,15 @@ def test_a_storage_failure_downgrades_rather_than_upgrades(monkeypatch):
 # -------------------------------------------------------------------- quotas
 
 
-def test_a_free_caller_is_cut_off_after_three_estimates():
+def test_a_free_caller_is_cut_off_at_the_free_limit():
+    """Reads the limit rather than repeating it. The number is a pricing
+    call that has already changed once (3 -> 10, because signing up was a
+    downgrade from the anonymous allowance of 5); what must not change is
+    that the gate closes when the limit is reached."""
     ctx = entitlements.context_for(USER)
-    assert ctx.entitlements.estimates_per_month == 3
-    for _ in range(3):
+    limit = ctx.entitlements.estimates_per_month
+    assert limit > 0, "a free plan that prices nothing is a dead end"
+    for _ in range(limit):
         with entitlements.consume_quota(
             ctx, entitlements.ESTIMATES, "estimates_per_month", "estimates"
         ) as guard:
@@ -354,7 +359,7 @@ def test_a_free_caller_is_cut_off_after_three_estimates():
 
 
 def test_a_failed_request_gives_the_quota_unit_back():
-    """Without this, a 500 costs somebody one of three monthly estimates."""
+    """Without this, a 500 costs somebody one of their monthly estimates."""
     ctx = entitlements.context_for(USER)
     assert billing_store.get_usage(USER, entitlements.ESTIMATES) == 0
     with pytest.raises(RuntimeError):
@@ -569,7 +574,7 @@ def test_the_limits_sold_on_the_pricing_page_are_the_ones_enforced():
     pro = plans.entitlements_for("pro")
     team = plans.entitlements_for("team")
 
-    assert free.estimates_per_month == 3          # "3 / month"
+    assert free.estimates_per_month == 10         # "10 / month"
     assert free.archetypes == ("web_app",)        # "Web apps only"
     assert free.cloud_accounts == 0
     assert free.terraform_zip is False            # preview only

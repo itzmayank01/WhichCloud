@@ -179,7 +179,7 @@ const COMPARISON_SECTIONS = [
       // into a support ticket, so the gate is the source of truth and the
       // live values are at GET /billing/plans.
       { name: "Multi-cloud price catalog (AWS, GCP, Azure)", free: "36,000+ SKUs", pro: "36,000+ SKUs", team: "36,000+ SKUs", ent: "36,000+ SKUs" },
-      { name: "Monthly architecture estimates", free: "3 / month", pro: "Unlimited", team: "Unlimited", ent: "Unlimited" },
+      { name: "Monthly architecture estimates", free: "10 / month", pro: "Unlimited", team: "Unlimited", ent: "Unlimited" },
       { name: "Supported archetypes", free: "Web apps only", pro: "All 7 archetypes", team: "All 7 archetypes", ent: "All 7 archetypes" },
       { name: "Deterministic multi-tier comparison", free: true, pro: true, team: true, ent: true },
       { name: "Interactive visual diagram canvas", free: true, pro: true, team: true, ent: true },

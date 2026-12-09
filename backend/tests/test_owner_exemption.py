@@ -13,6 +13,12 @@ import pytest
 
 from whichcloud import entitlements, plans
 
+
+def _estimates_free() -> int:
+    """Read rather than repeat: this test is about who is exempt, not about
+    what the free allowance happens to be this month."""
+    return plans.get_plan(plans.DEFAULT_PLAN_ID).entitlements.estimates_per_month
+
 OWNER = "user_2abcOWNERxyz"
 STRANGER = "user_2defSTRANGER"
 
@@ -57,7 +63,7 @@ def test_everyone_else_is_still_metered(monkeypatch):
     ctx = entitlements.context_for(STRANGER)
 
     assert ctx.plan_id == plans.DEFAULT_PLAN_ID
-    assert ctx.entitlements.estimates_per_month == 3
+    assert ctx.entitlements.estimates_per_month == _estimates_free()
     assert not ctx.allows("terraform_zip")
 
 

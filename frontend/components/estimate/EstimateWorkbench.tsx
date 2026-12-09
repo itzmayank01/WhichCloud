@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { PricedDiagram } from "@/components/PricedDiagram";
-import { API_BASE, ApiError, money, postJson, type ArchetypeChoice, type Option, type Recommendation } from "@/lib/api";
+import { API_BASE, ApiError, money, postJson, type ArchetypeChoice, type Option, type Recommendation, type UpgradePrompt } from "@/lib/api";
+import { AllowanceNotice } from "@/components/ui/AllowanceNotice";
 
 /**
  * The estimate page: requirements in, three priced architectures out.
@@ -134,7 +136,7 @@ export function EstimateWorkbench() {
      ran out they were told "you have used all 5 available without an
      account this month. Signing in gives you your own allowance" while
      signed in, which is both wrong and impossible to act on. */
-  const { getToken } = useAuth();
+  const { getToken, isSignedIn } = useAuth();
   const handedDescription = searchParams.get("describe")?.trim() ?? "";
   const runOnArrival = searchParams.get("run") === "1" && handedDescription !== "";
 
@@ -145,6 +147,15 @@ export function EstimateWorkbench() {
   const [description, setDescription] = useState(handedDescription);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /* A spent allowance is not an error and must not be rendered as one.
+     The 402 carries which plan would lift the limit; this page was the
+     one place that threw that away and printed the bare sentence, so the
+     main entry point to the product was also the only refusal with
+     nothing to click. */
+  const [upgrade, setUpgrade] = useState<UpgradePrompt | null>(null);
+  /* "Copied" has to be visible feedback, not a hope: a button that copies
+     silently is indistinguishable from one that is broken. */
+  const [copied, setCopied] = useState(false);
   /* The kinds of system to choose from when the engine could not tell which
      this is. Choosing one is the reader stating the shape, which the API has
      always accepted; it used to be reachable only by rewording and hoping. */
@@ -211,6 +222,7 @@ export function EstimateWorkbench() {
 
     setBusy(true);
     setError(null);
+    setUpgrade(null);
     setChoices([]);
     setResult(null);
     setGeneratedFor(null);
@@ -254,6 +266,7 @@ export function EstimateWorkbench() {
     } catch (e) {
       if (controller.signal.aborted || reqId !== reqIdRef.current) return;
       setError(e instanceof Error ? e.message : "Something went wrong.");
+      setUpgrade(e instanceof ApiError ? e.upgrade ?? null : null);
       setChoices(e instanceof ApiError && mode === "describe" ? e.choices : []);
       setResult(null);
     } finally {
@@ -378,7 +391,41 @@ export function EstimateWorkbench() {
             into a narrow column on a phone and read as a wall of orange. */}
         {error && (
           <div role="alert" className="mt-4">
-            <p className="text-[14px] leading-relaxed text-ink-2">{error}</p>
+            {upgrade ? (
+              <>
+                {/* The same notice the cost rail, the audit workbench and
+                    both Terraform banners show, rather than a sixth
+                    hand-rolled wording. It knows to offer Sign in to a
+                    signed-out reader and the upgrade to a signed-in one. */}
+                <AllowanceNotice upgrade={upgrade} />
+
+                {/* The part only this page can offer, and the reason a
+                    spent allowance here is not a dead end at all: the
+                    form beside this tab needs no model and no key, is
+                    metered by nothing, and prices the same architectures.
+                    Sending someone to /pricing without mentioning it
+                    would be asking them to pay for what the next tab
+                    does for free. */}
+                {mode === "describe" && (
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode("form");
+                        setError(null);
+                        setUpgrade(null);
+                        setChoices([]);
+                      }}
+                      className="text-[13px] font-medium text-accent underline-offset-2 hover:underline"
+                    >
+                      Or set the details yourself — no limit, no sign-in
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-[14px] leading-relaxed text-ink-2">{error}</p>
+            )}
             {choices.length > 0 && (
               <div className="mt-3">
                 <p className="text-[12px] font-semibold uppercase tracking-wider text-ink-3">Price it as</p>
@@ -620,6 +667,87 @@ export function EstimateWorkbench() {
           <p className="text-[13.5px] font-medium leading-relaxed text-ink-3">
             {result.sizing_basis}
           </p>
+
+          {/* What to do with the answer.
+              Until now the page stopped here: three priced architectures,
+              a sentence about how they were sized, and nothing to do next.
+              Everything a reader might want -- the Terraform, their own
+              workspace, a link to send a colleague -- existed already and
+              was reachable only by knowing it was there and navigating by
+              hand, retyping the description on arrival. A tool you cannot
+              act on or come back to is a calculator, not something anyone
+              builds a habit around. */}
+          <div className="mt-2 rounded-xl border border-line bg-sunk/40 p-4">
+            <p className="font-mono text-[10.5px] font-semibold uppercase tracking-[0.13em] text-ink-3">
+              Next
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {/* Carries the chosen option and ITS provider, not the page
+                  defaults: arriving at Terraform showing a different
+                  architecture from the one just selected is worse than
+                  not offering the link. */}
+              <Link
+                href={`/terraform?description=${encodeURIComponent(
+                  description.trim() || result.goal,
+                )}&option=${encodeURIComponent(
+                  result.options[active]?.label ?? "Most optimized",
+                )}&cloud=${result.options[active]?.provider ?? "aws"}`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-semibold text-canvas transition-opacity hover:opacity-90"
+              >
+                Build the Terraform
+                <span aria-hidden>→</span>
+              </Link>
+
+              {/* Signed in only. Signed out this bounces through a sign-in
+                  the reader did not ask for and loses the estimate they
+                  were looking at. No `run=1`: it arrives filled in, and
+                  pricing it again is their decision to make, not a
+                  metered call spent on their behalf. */}
+              {isSignedIn && (description.trim() || result.goal) && (
+                <Link
+                  href={`/dashboard?describe=${encodeURIComponent(
+                    description.trim() || result.goal,
+                  )}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+                >
+                  Open in Workspace
+                </Link>
+              )}
+
+              {/* Offered only when the link genuinely rebuilds this result.
+                  The form's answer is not in the URL, so a "copy link" there
+                  would hand someone a link to an empty page -- the kind of
+                  small lie that teaches people not to trust the rest. */}
+              {description.trim() !== "" && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const url = `${window.location.origin}/estimate?describe=${encodeURIComponent(
+                      description.trim(),
+                    )}&run=1`;
+                    try {
+                      await navigator.clipboard.writeText(url);
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 2000);
+                    } catch {
+                      /* Clipboard refused (insecure origin, or the reader
+                         denied it). Put the link in the address bar so it
+                         can still be copied by hand rather than failing
+                         silently and looking broken. */
+                      window.history.replaceState(null, "", url);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+                >
+                  {copied ? "Link copied" : "Copy link to this estimate"}
+                </button>
+              )}
+            </div>
+            <p className="mt-2.5 text-[12px] leading-relaxed text-ink-3">
+              The link reprices from the same sentence, so it stays correct
+              as rates move.
+            </p>
+          </div>
         </div>
       )}
     </div>

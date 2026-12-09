@@ -145,7 +145,19 @@ _CATALOG: dict[str, Plan] = {
         annual_inr_paise_per_month=0,
         checkout_allowed=False,  # nothing to charge for
         entitlements=Entitlements(
-            estimates_per_month=3,
+            # MUST stay above entitlements.ANON_ESTIMATES_PER_MONTH (5).
+            # This was 3, which made signing up a DOWNGRADE: a visitor got
+            # five estimates with no account, and the product answered
+            # "Sign in -- it's free" and "signing in gives you your own
+            # allowance" while quietly cutting them to three. Someone who
+            # took that advice was punished for it, and the one action
+            # that starts a relationship with a user was the action that
+            # cost them something.
+            #
+            # test_allowance_invariants.py holds the ordering so it cannot
+            # silently invert again. The number itself is a pricing call
+            # and is meant to be edited; the ordering is not.
+            estimates_per_month=10,
             archetypes=("web_app",),
             cloud_accounts=0,
             saved_projects=3,
