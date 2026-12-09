@@ -78,12 +78,57 @@ class PlanContext:
         return self.status == "anonymous"
 
 
+#: Clerk user ids that are entitled to everything without a subscription,
+#: comma-separated. Set it to the operator's own account so they are not
+#: locked out of their own product by its free tier -- the owner demoing
+#: the live site hits "allowance spent" after three estimates like anyone
+#: else, and no amount of waiting for the 1st makes that a good demo.
+#:
+#: Deliberately an environment variable, never a literal in this file.
+#: Hardcoding an id (or worse, an email) would publish it to anyone who can
+#: read the repository, and would make the exemption a code change to grant
+#: or revoke rather than a configuration one.
+#:
+#: Ids, not email addresses: `current_owner` returns the Clerk subject
+#: (`user_...`), which is what every quota key is already built from, and
+#: an email is both re-assignable and personal data this service has no
+#: reason to hold. Find yours in the Clerk dashboard under Users, or in
+#: the browser on a signed-in page with `await window.Clerk.user.id`.
+UNLIMITED_OWNERS_ENV = "WHICHCLOUD_UNLIMITED_OWNERS"
+
+#: What an exempt owner is treated as. Enterprise rather than a bespoke
+#: "unlimited" branch so there is exactly one place where entitlements are
+#: defined: UNLIMITED estimates, every archetype, every feature.
+OWNER_PLAN_ID = "enterprise"
+
+
+def _unlimited_owners() -> frozenset[str]:
+    """The exempt Clerk subjects, read fresh each call.
+
+    Read at call time rather than import time so a deployment can change
+    the list by restarting, and so tests can set it with monkeypatch
+    without reloading the module.
+
+    Fails closed in every direction that matters: unset, empty, or all
+    whitespace yields an empty set, and an empty set exempts nobody. An
+    entry has to match the subject exactly once stripped -- no prefixes,
+    no wildcards, no case folding, because Clerk ids are case-sensitive
+    and a "*" here would hand Enterprise to the entire internet.
+    """
+    raw = os.getenv(UNLIMITED_OWNERS_ENV, "")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+
+
 def plan_id_for(user_id: str) -> str:
     """The plan this user is entitled to right now.
 
     Free unless a stored subscription says otherwise AND that
-    subscription is still inside the period it paid for.
+    subscription is still inside the period it paid for -- or unless the
+    caller is a configured owner, who is entitled to everything.
     """
+    if user_id and user_id in _unlimited_owners():
+        return OWNER_PLAN_ID
+
     row = billing_store.get_subscription(user_id)
     if not row:
         return plans.DEFAULT_PLAN_ID
@@ -104,11 +149,21 @@ def plan_id_for(user_id: str) -> str:
 def context_for(user_id: str) -> PlanContext:
     row = billing_store.get_subscription(user_id) or {}
     resolved = plan_id_for(user_id)
+    status = str(row.get("status") or "none")
+    if resolved == OWNER_PLAN_ID and user_id in _unlimited_owners():
+        # Reported as "owner", not as an active subscription. Usage
+        # summaries and the billing pages read this, and showing a paid
+        # Enterprise status for an account that has never paid would be a
+        # lie told to the operator by their own product -- and would make
+        # a configured exemption indistinguishable from a real contract
+        # when reconciling revenue.
+        status = "owner"
+
     return PlanContext(
         user_id=user_id,
         plan_id=resolved,
         entitlements=plans.entitlements_for(resolved),
-        status=str(row.get("status") or "none"),
+        status=status,
         period_end=int(row.get("period_end") or 0),
     )
 
