@@ -24,6 +24,7 @@ raise a plan. Only a verified webhook does that.
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass, replace
 
@@ -56,6 +57,10 @@ class PlanContext:
     entitlements: plans.Entitlements
     status: str = "none"
     period_end: int = 0
+    #: Anonymous callers only: the network's bucket, counted alongside the
+    #: browser's own (`user_id`) so one address cannot farm allowances by
+    #: clearing storage. Empty for everyone else.
+    shared_key: str = ""
 
     @property
     def plan(self) -> plans.Plan:
@@ -181,6 +186,20 @@ ANON_ESTIMATES_PER_MONTH = int(
 )
 
 
+#: Ceiling on anonymous estimates from one network address per month, across
+#: every browser behind it. The per-browser allowance above is what a person
+#: sees; this only stops one address minting unlimited browsers.
+ANON_IP_CEILING_PER_MONTH = int(
+    os.getenv("WHICHCLOUD_ANON_IP_CEILING_PER_MONTH", "60")
+)
+
+#: A random id the browser generates and keeps (lib/api.ts). Not an
+#: identity and not trusted for anything but telling apart people who
+#: share one address.
+VISITOR_HEADER = "x-whichcloud-visitor"
+_VISITOR_ID = re.compile(r"^[A-Za-z0-9-]{16,64}$")
+
+
 def optional_plan_context(
     request: Request,
     authorization: str | None = Header(default=None),
@@ -217,9 +236,17 @@ def optional_plan_context(
         forwarded.split(",")[0].strip()
         or (request.client.host if request.client else "unknown")
     )
+    # Keyed by address AND browser. Keyed by address alone, everyone behind
+    # one mobile carrier's NAT -- in India most phones on Jio or Airtel --
+    # shared one bucket of five, and a first-time visitor could be told
+    # their allowance was spent before they had tried anything.
+    visitor = (request.headers.get(VISITOR_HEADER) or "").strip()
+    if not _VISITOR_ID.match(visitor):
+        visitor = ""
     free = plans.get_plan("free")
     return PlanContext(
-        user_id=f"anon:{client_ip}",
+        user_id=f"anon:{client_ip}:{visitor}" if visitor else f"anon:{client_ip}",
+        shared_key=f"anon:{client_ip}" if visitor else "",
         plan_id="free",
         entitlements=replace(
             free.entitlements, estimates_per_month=ANON_ESTIMATES_PER_MONTH
@@ -327,9 +354,10 @@ class QuotaGuard:
     three monthly estimates for a request that 500'd.
     """
 
-    def __init__(self, user_id: str, feature: str) -> None:
+    def __init__(self, user_id: str, feature: str, shared_key: str = "") -> None:
         self.user_id = user_id
         self.feature = feature
+        self.shared_key = shared_key
         self._keep = False
         self.used = 0
 
@@ -338,11 +366,15 @@ class QuotaGuard:
 
     def __enter__(self) -> "QuotaGuard":
         self.used = billing_store.consume(self.user_id, self.feature)
+        if self.shared_key:
+            billing_store.consume(self.shared_key, self.feature)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if not self._keep:
             billing_store.release(self.user_id, self.feature)
+            if self.shared_key:
+                billing_store.release(self.shared_key, self.feature)
         return False  # never swallow the exception
 
 
@@ -388,12 +420,21 @@ def check_quota(ctx: PlanContext, feature: str, limit_field: str, label: str) ->
         used = billing_store.get_usage(ctx.user_id, feature)
         if not plans.within(limit, used):
             raise _quota_error(ctx, limit, used, label, limit_field)
+    if ctx.shared_key:
+        shared = billing_store.get_usage(ctx.shared_key, feature)
+        if not plans.within(ANON_IP_CEILING_PER_MONTH, shared):
+            raise _upgrade_error(
+                f"So many {label} have come from your network this month that the "
+                "free allowance without an account is used up here. Signing in is "
+                "free and gives you your own.",
+                needs=_next_plan_with_more(limit_field, limit),
+            )
 
 
 def consume_quota(ctx: PlanContext, feature: str, limit_field: str, label: str) -> QuotaGuard:
     """Check the quota, then take one unit. Raises 402 when exhausted."""
     check_quota(ctx, feature, limit_field, label)
-    return QuotaGuard(ctx.user_id, feature)
+    return QuotaGuard(ctx.user_id, feature, ctx.shared_key)
 
 
 def usage_summary(ctx: PlanContext) -> dict:

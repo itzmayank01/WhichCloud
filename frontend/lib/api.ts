@@ -563,7 +563,30 @@ async function get<T>(
  *  runs server-side, and `useAuth()` is a hook. The component that knows who
  *  is signed in fetches the token and hands it over. */
 function bearer(token?: string): Record<string, string> {
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  if (token) return { Authorization: `Bearer ${token}` };
+  const visitor = visitorId();
+  return visitor ? { "X-WhichCloud-Visitor": visitor } : {};
+}
+
+/** A random id this browser keeps, sent only when nobody is signed in.
+ *
+ *  The free allowance without an account used to be counted per network
+ *  address, so everyone behind one mobile carrier's NAT shared five -- and a
+ *  first-time visitor could be told it was spent before trying anything. The
+ *  backend now counts per browser, with a ceiling per address. Not an
+ *  identity: nothing is tied to it but that counter. */
+function visitorId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    let id = window.localStorage.getItem("wc-visitor") ?? "";
+    if (!/^[A-Za-z0-9-]{16,64}$/.test(id)) {
+      id = window.crypto?.randomUUID?.() ?? "";
+      if (id) window.localStorage.setItem("wc-visitor", id);
+    }
+    return id;
+  } catch {
+    return "";
+  }
 }
 
 async function del<T>(path: string, token?: string): Promise<T> {

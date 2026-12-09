@@ -1019,7 +1019,10 @@ resource "whichcloud_cost_report" "ai_curated_report" {
               It is a text box now: the full description, editable in place,
               Enter to regenerate. */}
           <form
-            className="flex min-w-0 flex-1 items-start gap-2"
+            /* Full width below md: sharing a row with the region label, the
+               box shrank to about 20px on a phone and nothing typed in it
+               could be read. */
+            className="flex min-w-0 flex-1 basis-full items-start gap-2 md:basis-0"
             onSubmit={(e) => {
               e.preventDefault();
               const next = customWorkloadDraft.trim();
@@ -1052,7 +1055,8 @@ resource "whichcloud_cost_report" "ai_curated_report" {
                 }
               }}
               placeholder="Describe the system — what it does, how busy it is, how much it stores, and the budget."
-              className="min-w-0 flex-1 resize-y rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none transition focus:border-brand focus:ring-1 focus:ring-brand"
+              /* 16px on phones: below that, iOS zooms the page on focus. */
+              className="min-w-0 flex-1 resize-y rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-[16px] leading-relaxed md:text-[11.5px] text-ink outline-none transition focus:border-brand focus:ring-1 focus:ring-brand"
             />
             <button
               type="submit"
