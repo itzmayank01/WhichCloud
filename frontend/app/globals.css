@@ -61,6 +61,12 @@
  */
 
 :root {
+  /* Seasonal: the snow colour, resolved per theme so the canvas never has
+     to know which one is active. White flakes on the light theme's white
+     paper are invisible -- the decoration silently does nothing, which is
+     worse than not shipping it. Delete with components/seasonal/. */
+  --snow: #a9bdd6;
+
   color-scheme: light;
 
   /* SIX VALUES, and that is the whole system.
@@ -191,6 +197,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
+    --snow: #ffffff;
     --paper: #12151a;
     --ink: #e8ebef;
     --ink-muted: #97a1af;
@@ -215,6 +222,7 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --snow: #ffffff;
   --paper: #12151a;
   --ink: #e8ebef;
   --ink-muted: #97a1af;
@@ -286,6 +294,45 @@ body {
 /* The nav scrim. Appears over the page when the menu opens, so the panel
    reads as a layer rather than as more page. Guarded by motion-safe: at the
    call site. */
+/* --------------------------------------------------------------------
+   Seasonal (December 2026 — 1 January 2027). Delete with
+   components/seasonal/ and lib/season.ts; see lib/season.ts for why this
+   has an end date rather than a reminder.
+   -------------------------------------------------------------------- */
+
+/* Santa crosses, then is gone. On screen for roughly eleven seconds of
+   every fifty: long enough to be a nice surprise, rare enough not to
+   become scenery you have to look past while reading a bill.
+
+   The jump at 22.01% is deliberate -- it parks him off the left edge for
+   the rest of the cycle instead of animating him back, which would read
+   as Santa reversing. */
+@keyframes sleigh {
+  0% {
+    transform: translateX(-30vw);
+  }
+
+  22% {
+    transform: translateX(130vw);
+  }
+
+  22.01%,
+  100% {
+    transform: translateX(-30vw);
+  }
+}
+
+@keyframes sleigh-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
 @keyframes fadeIn {
   from {
     opacity: 0;

@@ -1,6 +1,7 @@
 import { ClerkProvider } from "@clerk/nextjs";
 import { HeaderAuth } from "@/components/HeaderAuth";
 import { BackendWarmup } from "@/components/BackendWarmup";
+import { SeasonalDecor } from "@/components/seasonal/SeasonalDecor";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { MobileNav } from "@/components/MobileNav";
 import type { Metadata } from "next";
@@ -159,6 +160,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           }}
         >
           <BackendWarmup />
+          {/* Seasonal, and self-removing: renders nothing outside the window
+              in lib/season.ts, nothing for a reader who turned it off, and
+              nothing under prefers-reduced-motion. Delete this line together
+              with components/seasonal/ once the season is over. */}
+          <SeasonalDecor />
           {/* Gaps and padding tighten below md. At 390px the signed-in header
               (wordmark + menu + theme + Workspace + avatar) overflowed to
               454px, which scrolled the whole PAGE sideways -- every section
