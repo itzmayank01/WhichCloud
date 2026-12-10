@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import { useEffect, useRef, useState } from "react";
+import { SnowCap } from "@/components/seasonal/SnowCap";
 
 /**
  * The one thing this site does, on the page that says so.
@@ -101,12 +102,18 @@ export function HeroPrompt() {
             className="w-full rounded-lg border border-line-strong bg-surface px-4 py-3 text-[15px] text-ink placeholder:text-ink-3 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
           />
         </div>
-        <button
-          type="submit"
-          className="shrink-0 whitespace-nowrap rounded-lg bg-accent px-6 py-3 text-[15px] font-medium text-canvas transition-all hover:opacity-90 active:scale-[.98]"
-        >
-          Price it
-        </button>
+        {/* `relative` so the drift can sit on this button's top edge, and
+            the wrapper rather than the button itself so a snow cap never
+            becomes part of the click target or the active:scale transform. */}
+        <div className="relative shrink-0">
+          <SnowCap inset="0.45rem" />
+          <button
+            type="submit"
+            className="w-full whitespace-nowrap rounded-lg bg-accent px-6 py-3 text-[15px] font-medium text-canvas transition-all hover:opacity-90 active:scale-[.98] sm:w-auto"
+          >
+            Price it
+          </button>
+        </div>
       </form>
 
       <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 text-[13px] text-ink-3">

@@ -1,8 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { isFestiveSeason } from "@/lib/season";
 import { Snowfall } from "./Snowfall";
+import {
+  DECOR_KEY,
+  turnOffSeasonalDecor,
+  useSeasonalDecor,
+} from "./useSeasonalDecor";
 
 /**
  * The seasonal layer: what shows, when, and how to make it stop.
@@ -28,39 +32,32 @@ import { Snowfall } from "./Snowfall";
  * at the cost of the snow starting a frame late, which nobody can see.
  */
 
-const STORAGE_KEY = "whichcloud:seasonal-decor";
+const STORAGE_KEY = DECOR_KEY;
 
 export function SeasonalDecor() {
-  const [mounted, setMounted] = useState(false);
-  const [enabled, setEnabled] = useState(true);
+  /* The date, the switch and "not on the server" now live in one hook,
+     shared with the snow caps under the hero -- see useSeasonalDecor. They
+     were three copies of the same rule, and the copy that owned the switch
+     left the others running until a reload. */
+  const enabled = useSeasonalDecor();
   const [greetingOpen, setGreetingOpen] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      /* Default on, off only if explicitly turned off. A missing key is a
-         reader who has never expressed a preference, not one who said no. */
-      if (saved === "off") setEnabled(false);
       /* The greeting is shown once per browser. Re-announcing the new year
          on every page view is nagging, not cheer. */
       if (window.sessionStorage.getItem(STORAGE_KEY + ":greeted") !== "1") {
         setGreetingOpen(true);
       }
     } catch {
-      /* Private mode, or storage disabled. Decoration on, preference not
-         remembered — never a reason to fail. */
+      /* Private mode, or storage disabled. Never a reason to fail. */
     }
   }, []);
 
   function turnOff() {
-    setEnabled(false);
     setGreetingOpen(false);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, "off");
-    } catch {
-      /* ignored: the preference holds for this page either way */
-    }
+    // Tells every seasonal piece at once, this tab and any other.
+    turnOffSeasonalDecor();
   }
 
   function dismissGreeting() {
@@ -72,7 +69,7 @@ export function SeasonalDecor() {
     }
   }
 
-  if (!mounted || !isFestiveSeason() || !enabled) return null;
+  if (!enabled) return null;
 
   return (
     <>

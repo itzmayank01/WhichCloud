@@ -4,6 +4,7 @@ import { Icon } from "@iconify/react";
 import { ChartBars3D, ChatBubble3D, TrendDown3D } from "@/components/landing/Badges";
 import { usePrefersReducedMotion } from "@/lib/usePrefersReducedMotion";
 import { useEffect, useRef, useState } from "react";
+import { SnowCap } from "@/components/seasonal/SnowCap";
 
 /**
  * The product, as three overlapping panels.
@@ -305,6 +306,12 @@ export function HeroShowcase({ data }: { data: ShowcaseData }) {
             transitionDelay: "140ms",
           }}
         >
+          {/* On the OUTER wrapper, unlike the two side panels. The centre
+              surface below is `overflow-hidden` so that the scan line can
+              be clipped to its rounded corners -- and a drift sitting
+              above that edge would be clipped away with it. This wrapper
+              shares the same top edge and does not clip. */}
+          <SnowCap inset="1rem" depth="md" />
           <div className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-surface elev-4">
             {/* One pass of light across the top edge, timed with the rows
                 below it, so the panel reads as still working rather than as a
@@ -498,7 +505,13 @@ function Card({
           } as React.CSSProperties
         }
       >
-      <div className="flex h-full flex-col rounded-2xl border border-line bg-surface elev-2 transition-shadow duration-300 group-hover:elev-3">
+      <div className="relative flex h-full flex-col rounded-2xl border border-line bg-surface elev-2 transition-shadow duration-300 group-hover:elev-3">
+        {/* Settled snow along the top edge, in season only -- the component
+            checks the date and the reader's switch itself and renders
+            nothing otherwise. Inside the turned element on purpose, so the
+            drift tilts with the card instead of floating flat above a
+            panel that has rotated away from it. */}
+        <SnowCap inset="1rem" depth="md" />
         <div className="flex items-center gap-3 border-b border-line px-5 py-4">
           {HEAD_ICON[icon]}
           <div className="min-w-0">

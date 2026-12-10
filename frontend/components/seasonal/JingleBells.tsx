@@ -320,12 +320,37 @@ function schedule(ctx: AudioContext, buses: {
 
 export function JingleBells() {
   const [playing, setPlaying] = useState(false);
+  /* Set when the browser refused to start it without a gesture, which is
+     the normal case on a direct visit. It is what turns "nothing
+     happened" into a button somebody can press. */
+  const [blocked, setBlocked] = useState(false);
   const ctxRef = useRef<AudioContext | null>(null);
   const masterRef = useRef<GainNode | null>(null);
   /* Guards the await inside `play`: without it an immediate attempt and a
      real pointerdown arriving together would each build their own graph
      and the tune would play over itself. */
   const startingRef = useRef(false);
+  /* Removes the "first gesture starts the jingle" listeners. Held in a ref
+     because the buttons below have to be able to reach it: while the offer
+     is on screen those listeners are still armed, so clicking "no thanks"
+     WAS a gesture and started the music -- the one control whose whole job
+     is to prevent that was the thing causing it. */
+  const disarmRef = useRef<(() => void) | null>(null);
+  /* Set the moment somebody says no, and never unset.
+     Disarming the listeners is not enough on its own: `pointerdown` fires
+     before `click`, so the window listener had already begun starting the
+     audio by the time the dismiss button's own handler ran, and `play()`
+     finished a tick later and switched the music on regardless. A ref
+     rather than state because `play()` has to read it mid-await, after a
+     render it will not have seen. */
+  const silencedRef = useRef(false);
+  /* The offer widget itself. Gestures landing inside it are handled by its
+     own buttons and must NOT also count as "the first click anywhere":
+     `pointerdown` fires before `click`, so the window listener started the
+     music and React swapped the offer out for the stop button while the
+     pointer was still down -- the dismiss was removed before its own click
+     could run, and "no thanks" played the jingle. */
+  const offerRef = useRef<HTMLDivElement | null>(null);
   const endTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   /** Tear down the graph. Safe to call at any point, including twice. */
@@ -359,6 +384,7 @@ export function JingleBells() {
   const play = useCallback(async (): Promise<boolean> => {
     const Ctor = audioContextCtor();
     if (!Ctor || ctxRef.current || startingRef.current) return false;
+    if (silencedRef.current) return false;
     startingRef.current = true;
 
     let ctx: AudioContext;
@@ -391,7 +417,9 @@ export function JingleBells() {
         new Promise((done) => setTimeout(done, 250)),
       ]);
     }
-    if (ctx.state !== "running") {
+    // Checked again on the far side of the await: a "no thanks" that
+    // landed while the browser was deciding must still win.
+    if (ctx.state !== "running" || silencedRef.current) {
       void ctx.close().catch(() => {});
       startingRef.current = false;
       return false;
@@ -440,6 +468,7 @@ export function JingleBells() {
     ctxRef.current = ctx;
     masterRef.current = master;
     startingRef.current = false;
+    setBlocked(false);
     setPlaying(true);
 
     endTimer.current = setTimeout(
@@ -508,27 +537,58 @@ export function JingleBells() {
 
          Not waited on forever: if nobody touches the page for a minute,
          the moment has passed and starting then is a jump scare. */
+      /* Every event that grants user activation per the HTML spec, not
+         just the three obvious ones. Scrolling and hovering deliberately
+         are NOT on this list because they do not grant it -- adding them
+         would build a context the browser then refuses to start, and the
+         real gesture afterwards would find one already in progress. */
       const events: (keyof WindowEventMap)[] = [
         "pointerdown",
-        "keydown",
+        "mousedown",
         "touchstart",
+        "touchend",
+        "keydown",
+        "keyup",
       ];
-      const once = () => {
+      const once = (event: Event) => {
+        const target = event.target as Node | null;
+        if (target && offerRef.current?.contains(target)) {
+          // Its own buttons own this click. Stay armed for a real one
+          // elsewhere, in case they dismiss nothing and click the page.
+          return;
+        }
         cleanup();
         void play().then((ok) => ok && mark());
       };
-      const giveUp = setTimeout(() => cleanup(), 60_000);
+      /* Three minutes, not one. Somebody who reads the hero for ninety
+         seconds and then clicks a link should still get the jingle; the
+         old minute meant a slow reader simply never heard it. */
+      const giveUp = setTimeout(() => {
+        cleanup();
+        setBlocked(false);
+      }, 180_000);
       function cleanup() {
         clearTimeout(giveUp);
+        disarmRef.current = null;
         for (const name of events) window.removeEventListener(name, once);
       }
+      disarmRef.current = cleanup;
       for (const name of events) {
-        window.addEventListener(name, once, { once: true, passive: true });
+        /* Not `{ once: true }`: a gesture inside the offer is skipped
+           above rather than consumed, so the listener has to survive it
+           and `cleanup` is what removes it. */
+        window.addEventListener(name, once, { passive: true });
       }
       void play().then((ok) => {
         if (ok) {
           mark();
           cleanup();
+        } else {
+          /* Refused for want of a gesture. Rather than sit silently
+             hoping somebody happens to click something, say so: a visit
+             that opens the site and reads it is otherwise a visit where
+             nothing ever plays, which is exactly the complaint. */
+          setBlocked(true);
         }
       });
       return cleanup;
@@ -545,8 +605,19 @@ export function JingleBells() {
 
   useEffect(() => stop, [stop]);
 
+  function markPlayed() {
+    try {
+      window.sessionStorage.setItem(PLAYED_KEY, "1");
+    } catch {
+      /* ignored */
+    }
+  }
+
   function silence() {
+    silencedRef.current = true;
+    disarmRef.current?.();
     stop();
+    setBlocked(false);
     try {
       window.localStorage.setItem(MUTE_KEY, "off");
       window.sessionStorage.setItem(PLAYED_KEY, "1");
@@ -555,10 +626,52 @@ export function JingleBells() {
     }
   }
 
-  /* On screen only while it is actually making a sound. A control for
-     silence is clutter, and the button's one job is to be reachable the
-     moment someone wants the noise to stop. */
-  if (!playing) return null;
+  /* Two states, and nothing in between. Playing: a way to stop it.
+     Blocked: an invitation, because the browser will not start audio on
+     its own and a silent page with no affordance is indistinguishable
+     from a broken one. Neither: nothing on screen. */
+  if (!playing && !blocked) return null;
+
+  if (blocked) {
+    /* Two sibling buttons in a container, NOT a dismiss nested inside the
+       play button. A <button> inside a <button> is invalid HTML, and
+       browsers resolve it by firing the outer one anyway: pressing "no
+       thanks" started the music, which is the exact opposite of what it
+       says. Screen readers have the same trouble with a nested control. */
+    return (
+      <div
+        ref={offerRef}
+        data-testid="jingle-start"
+        className="fixed bottom-4 left-4 z-40 flex items-center gap-0.5 rounded-full border border-line bg-surface pr-1 shadow-sm motion-safe:animate-[fadeIn_240ms_ease-out]"
+      >
+        <button
+          type="button"
+          data-testid="jingle-play"
+          onClick={() => {
+            disarmRef.current?.();
+            void play().then((ok) => ok && markPlayed());
+          }}
+          className="flex items-center gap-2 rounded-full py-2 pl-3 pr-2 text-[13px] font-medium text-ink-2 transition-colors hover:text-ink"
+        >
+          <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+            <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+          </svg>
+          Play the jingle
+        </button>
+        <button
+          type="button"
+          onClick={silence}
+          aria-label="No thanks, stay quiet"
+          title="No thanks, stay quiet"
+          className="flex h-6 w-6 items-center justify-center rounded-full text-[15px] leading-none text-ink-3 transition-colors hover:bg-sunk hover:text-ink"
+        >
+          &times;
+        </button>
+      </div>
+    );
+  }
 
   return (
     <button
