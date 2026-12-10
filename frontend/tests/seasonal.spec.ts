@@ -28,6 +28,7 @@ const BEFORE = new Date(SEASON_START - 3 * 86_400_000);
 
 const SNOW = '[data-testid="snowfall"]';
 const SANTA = '[data-testid="santa"]';
+const JINGLE = '[data-testid="jingle-toggle"]';
 
 async function visitAt(
   page: import("@playwright/test").Page,
@@ -39,6 +40,99 @@ async function visitAt(
   await page.clock.install({ time: when });
   await page.goto(path);
 }
+
+/**
+ * The jingle. Tested through the mute button, which is the only thing it
+ * renders -- there is no way to assert from here that a speaker made a
+ * noise, but the button exists exactly as long as the audio graph is
+ * running, so its presence is the audible state made visible.
+ *
+ * Playwright's clicks are trusted gestures, which is what makes this
+ * testable at all: a synthetic `dispatchEvent` does NOT unblock audio in
+ * Chrome, and an earlier version of this check passed against a page that
+ * was in fact silent.
+ */
+test.describe("the jingle", () => {
+  test("plays on the landing page after a click, and offers a way to stop", async ({
+    page,
+  }) => {
+    await visitAt(page, DURING);
+    await expect(page.locator(SNOW)).toBeAttached({ timeout: 15_000 });
+
+    /* Two advances, on either side of the click, and the order is the
+       whole trick. The mocked clock does not tick on its own, so the
+       component's own setup has to be let through BEFORE the gesture --
+       otherwise it arms its listener after the click has already gone by
+       and then waits for a second one that never comes. Nothing in the
+       product depends on a clock that does not tick; this is the price of
+       freezing it to test the calendar. */
+    await page.clock.runFor(300);
+    await page.clock.runFor(300);
+    await page.mouse.click(10, 400);
+    await page.clock.runFor(600);
+    await expect(page.locator(JINGLE)).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator(JINGLE)).toHaveAttribute(
+      "aria-label",
+      /stop/i,
+    );
+  });
+
+  test("stops for good when told to, and stays stopped", async ({ page }) => {
+    await visitAt(page, DURING);
+    await page.clock.runFor(300);
+    await page.clock.runFor(300);
+    await page.mouse.click(10, 400);
+    await page.clock.runFor(600);
+    await page.locator(JINGLE).click();
+    await expect(page.locator(JINGLE)).toHaveCount(0);
+
+    // A reader says no once, not once per visit.
+    await page.reload();
+    await page.clock.runFor(300);
+    await page.clock.runFor(300);
+    await page.mouse.click(10, 400);
+    await page.clock.runFor(600);
+    await expect(page.locator(JINGLE)).toHaveCount(0);
+  });
+
+  test("is the landing page only", async ({ page }) => {
+    /* Inside the product somebody is working on a bill. The front door is
+       the one page where a flourish is a welcome rather than an
+       interruption. */
+    for (const path of ["/pricing", "/estimate"]) {
+      await visitAt(page, DURING, path);
+      await page.clock.runFor(300);
+      await page.mouse.click(10, 400);
+      await page.clock.runFor(600);
+      await expect(page.locator(JINGLE)).toHaveCount(0);
+    }
+  });
+
+  test("turning the decorations off takes the sound with it", async ({
+    page,
+  }) => {
+    await visitAt(page, DURING);
+    await page.evaluate(() =>
+      localStorage.setItem("whichcloud:seasonal-decor", "off"),
+    );
+    await page.reload();
+    await page.clock.runFor(300);
+    await page.mouse.click(10, 400);
+    await page.clock.runFor(600);
+    await expect(page.locator(JINGLE)).toHaveCount(0);
+    await expect(page.locator(SNOW)).toHaveCount(0);
+  });
+
+  test("is silent out of season, like everything else here", async ({
+    page,
+  }) => {
+    await visitAt(page, AFTER);
+    await page.clock.runFor(300);
+    await page.mouse.click(10, 400);
+    await page.clock.runFor(600);
+    await expect(page.locator(JINGLE)).toHaveCount(0);
+  });
+});
 
 test.describe("during the season", () => {
   test("snow and Santa are there, and neither can be clicked", async ({
@@ -213,7 +307,8 @@ test("seasonal code is deleted once the season is well past", () => {
       "  rm frontend/tests/seasonal.spec.ts",
       "",
       "then remove the <SeasonalDecor /> line and its import from",
-      "frontend/app/layout.tsx, and the 'Seasonal' @keyframes block",
+      "frontend/app/layout.tsx, the <JingleBells /> line and its import",
+      "from frontend/app/page.tsx, and the 'Seasonal' @keyframes block",
       "(sleigh, sleigh-bob) from frontend/app/globals.css.",
       "",
       "To run it again next year, move SEASON_START/SEASON_END forward",
