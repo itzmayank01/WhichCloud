@@ -30,7 +30,6 @@ const SNOW = '[data-testid="snowfall"]';
 const SANTA = '[data-testid="santa"]';
 const JINGLE = '[data-testid="jingle-toggle"]';
 const JINGLE_START = '[data-testid="jingle-start"]';
-const CAP = '[data-testid="snow-cap"]';
 
 async function visitAt(
   page: import("@playwright/test").Page,
@@ -54,66 +53,6 @@ async function visitAt(
  * Chrome, and an earlier version of this check passed against a page that
  * was in fact silent.
  */
-test.describe("settled snow", () => {
-  test("drifts sit on the button and the cards, and cannot be clicked", async ({
-    page,
-  }) => {
-    await visitAt(page, DURING);
-    const caps = page.locator(CAP);
-    await expect(caps.first()).toBeAttached({ timeout: 15_000 });
-    // The primary button and all three showcase panels.
-    expect(await caps.count()).toBeGreaterThanOrEqual(4);
-
-    /* The one way a drift can do real harm: swallowing the click it is
-       sitting on top of. It overlaps "Price it" by design, so if this
-       regresses the primary action on the landing page stops working. */
-    for (let i = 0; i < (await caps.count()); i += 1) {
-      await expect(caps.nth(i)).toHaveCSS("pointer-events", "none");
-    }
-    await expect(page.getByRole("button", { name: "Price it" })).toBeEnabled();
-  });
-
-  test("the drift rests ON the edge rather than floating above it", async ({
-    page,
-  }) => {
-    await visitAt(page, DURING);
-    await expect(page.locator(CAP).first()).toBeAttached({ timeout: 15_000 });
-    const overlap = await page.locator(CAP).first().evaluate((el) => {
-      const cap = el.getBoundingClientRect();
-      const surface = (el.parentElement as HTMLElement).getBoundingClientRect();
-      return Math.round(cap.bottom - surface.top);
-    });
-    /* A few pixels of the drift must be over the surface. At zero it is a
-       shape hovering above a gap, which is what the first attempt looked
-       like, and a negative number means it detached entirely. */
-    expect(overlap).toBeGreaterThan(2);
-    expect(overlap).toBeLessThan(12);
-  });
-
-  test("turning the decorations off clears them without a reload", async ({
-    page,
-  }) => {
-    /* The reason the date, the switch and the mount check moved into one
-       hook. They were three copies of the rule, and only one of them owned
-       the switch -- so the snow stopped and the drifts stayed sitting on
-       the cards until something happened to re-render them. */
-    await visitAt(page, DURING);
-    await expect(page.locator(CAP).first()).toBeAttached({ timeout: 15_000 });
-
-    await page.getByRole("button", { name: /Turn off decorations/i }).click();
-
-    await expect(page.locator(CAP)).toHaveCount(0);
-    await expect(page.locator(SNOW)).toHaveCount(0);
-    await expect(page.locator(SANTA)).toHaveCount(0);
-  });
-
-  test("no drifts out of season", async ({ page }) => {
-    await visitAt(page, AFTER);
-    await page.waitForTimeout(400);
-    await expect(page.locator(CAP)).toHaveCount(0);
-  });
-});
-
 test.describe("the jingle", () => {
   test("plays on the landing page after a click, and offers a way to stop", async ({
     page,
@@ -406,10 +345,8 @@ test("seasonal code is deleted once the season is well past", () => {
       "",
       "then remove the <SeasonalDecor /> line and its import from",
       "frontend/app/layout.tsx, the <JingleBells /> line and its import",
-      "from frontend/app/page.tsx, the <SnowCap /> lines and their imports",
-      "from components/landing/HeroPrompt.tsx and HeroShowcase.tsx, and",
-      "the 'Seasonal' @keyframes block (sleigh, sleigh-bob) from",
-      "frontend/app/globals.css.",
+      "from frontend/app/page.tsx, and the 'Seasonal' @keyframes block",
+      "(sleigh, sleigh-bob) from frontend/app/globals.css.",
       "",
       "To run it again next year, move SEASON_START/SEASON_END forward",
       "instead.",

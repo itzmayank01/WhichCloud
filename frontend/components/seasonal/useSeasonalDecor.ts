@@ -6,12 +6,13 @@ import { isFestiveSeason } from "@/lib/season";
 /**
  * The one answer to "should anything festive render right now?".
  *
- * It existed three times over before this: SeasonalDecor kept it in
- * component state, JingleBells re-read the same localStorage key, and
- * SnowCap needed it in a third place entirely -- on the other side of the
- * tree, under the hero. Three copies of a rule that has to agree, and one
- * of them owned the switch, so turning decoration off updated the snow
- * and left the drifts sitting on the buttons until a reload.
+ * It was in two places before this and on its way to a third:
+ * SeasonalDecor kept it in component state and JingleBells re-read the
+ * same localStorage key. Copies of a rule that has to agree, with only
+ * one of them owning the switch -- so turning decoration off updated
+ * whichever piece held the state and left the rest running until a
+ * reload. One answer, and an event so every piece hears the switch at
+ * once, in this tab and in any other.
  *
  * Three vetoes, any one of which is final:
  *   - the date, from lib/season.ts, which is what makes this self-removing;
