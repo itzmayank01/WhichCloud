@@ -89,6 +89,22 @@ CREATE TABLE IF NOT EXISTS billing_gateway_refs (
     ref_value TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS billing_manual_payments (
+    reference    TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    plan_id      TEXT NOT NULL,
+    currency     TEXT NOT NULL DEFAULT 'inr',
+    amount_minor BIGINT NOT NULL,
+    annual       INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'awaiting_payment',
+    payer_ref    TEXT NOT NULL DEFAULT '',
+    decided_by   TEXT NOT NULL DEFAULT '',
+    decided_note TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS billing_manual_by_status
+    ON billing_manual_payments (status, created_at);
 """
 
 _SQLITE_SCHEMA = _PG_SCHEMA.replace("BIGINT", "INTEGER")
@@ -385,3 +401,157 @@ def put_gateway_ref(key: str, value: str) -> None:
         """,
         (key, value, _now()),
     )
+
+
+# -------------------------------------------------------- manual payments
+#
+# A UPI transfer the operator confirms by eye. See
+# `payments/upi_manual.py` for the trust model; the single property this
+# half must preserve is that NOTHING here grants a plan. These functions
+# only record what a payer says and what an operator decided --
+# `upsert_subscription` above is still the one and only way an
+# entitlement is written, and the approve route calls it explicitly.
+
+
+def create_manual_payment(
+    *,
+    reference: str,
+    user_id: str,
+    plan_id: str,
+    amount_minor: int,
+    annual: bool,
+    currency: str = "inr",
+    status: str = "awaiting_payment",
+) -> dict | None:
+    """Record a payment request. Returns the row, or None if it collided.
+
+    The amount is passed in by the route, which read it from `plans.py`.
+    There is no path by which a client-supplied number reaches this
+    column, which is what makes the operator's review a comparison
+    against a figure this service chose.
+    """
+    now = _now()
+    _execute(
+        """
+        INSERT INTO billing_manual_payments
+            (reference, user_id, plan_id, currency, amount_minor, annual,
+             status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            reference, user_id, plan_id, currency, int(amount_minor),
+            1 if annual else 0, status, now, now,
+        ),
+    )
+    return get_manual_payment(reference)
+
+
+def get_manual_payment(reference: str) -> dict | None:
+    return _execute(
+        "SELECT * FROM billing_manual_payments WHERE reference = ?",
+        (reference,),
+        fetch="one",
+    )
+
+
+def find_open_manual_payment(
+    user_id: str, plan_id: str, annual: bool, amount_minor: int
+) -> dict | None:
+    """An existing unresolved request for exactly this purchase.
+
+    Returned instead of minting a new reference, so that reloading the
+    checkout page -- or pressing Upgrade twice -- does not leave the
+    operator with a review queue of duplicates for one customer. The
+    amount is part of the match on purpose: once a price in `plans.py`
+    changes, the old request is no longer the same purchase and must not
+    be reused.
+    """
+    rows = _execute(
+        """
+        SELECT * FROM billing_manual_payments
+         WHERE user_id = ? AND plan_id = ? AND annual = ?
+           AND amount_minor = ? AND status IN ('awaiting_payment', 'awaiting_review')
+         ORDER BY created_at DESC
+        """,
+        (user_id, plan_id, 1 if annual else 0, int(amount_minor)),
+        fetch="all",
+    )
+    return (rows or [None])[0]
+
+
+def latest_manual_payment(user_id: str) -> dict | None:
+    """The person's most recent request, whatever became of it.
+
+    Drives the banner on the account page: somebody who has paid and is
+    waiting needs to see that the service knows, and somebody who was
+    rejected needs to see why rather than wondering.
+    """
+    rows = _execute(
+        """
+        SELECT * FROM billing_manual_payments
+         WHERE user_id = ? ORDER BY created_at DESC
+        """,
+        (user_id,),
+        fetch="all",
+    )
+    return (rows or [None])[0]
+
+
+def list_manual_payments(statuses: tuple[str, ...], limit: int = 100) -> list[dict]:
+    """The operator's review queue, oldest first.
+
+    Oldest first because the queue is worked through, and the person who
+    has been waiting longest is the one whose plan is most overdue.
+    """
+    if not statuses:
+        return []
+    marks = ", ".join("?" for _ in statuses)
+    rows = _execute(
+        f"""
+        SELECT * FROM billing_manual_payments
+         WHERE status IN ({marks})
+         ORDER BY created_at ASC
+         LIMIT {int(limit)}
+        """,
+        tuple(statuses),
+        fetch="all",
+    )
+    return rows or []
+
+
+def claim_manual_payment(reference: str, payer_ref: str) -> bool:
+    """Payer says they have sent it. True if this moved the request.
+
+    Conditional on the current status so two submissions race to one
+    winner and an already-approved request cannot be re-opened by
+    submitting another reference against it. Grants nothing.
+    """
+    changed = _execute(
+        """
+        UPDATE billing_manual_payments
+           SET status = 'awaiting_review', payer_ref = ?, updated_at = ?
+         WHERE reference = ? AND status = 'awaiting_payment'
+        """,
+        (payer_ref, _now(), reference),
+    )
+    return bool(changed)
+
+
+def decide_manual_payment(
+    reference: str, *, status: str, decided_by: str, note: str = ""
+) -> bool:
+    """Record an operator's decision. True if this request was still open.
+
+    Also conditional, for the same reason: an approval must not be
+    applied twice, because the approve route extends a paid period and
+    doing that twice gives away a month.
+    """
+    changed = _execute(
+        """
+        UPDATE billing_manual_payments
+           SET status = ?, decided_by = ?, decided_note = ?, updated_at = ?
+         WHERE reference = ? AND status IN ('awaiting_payment', 'awaiting_review')
+        """,
+        (status, decided_by, note, _now(), reference),
+    )
+    return bool(changed)

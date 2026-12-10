@@ -24,6 +24,7 @@ and eventually disable the endpoint.
 from __future__ import annotations
 
 import os
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -31,6 +32,7 @@ from pydantic import BaseModel, Field
 from . import billing_store, entitlements, payments, plans
 from .auth import current_owner
 from .entitlements import PlanContext, plan_context
+from .payments import upi_manual
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -111,6 +113,18 @@ def list_plans() -> dict:
         "gateways": {
             name: gw.available() for name, gw in payments.gateways().items()
         },
+        # The rail that works when `currencies` is empty: a UPI transfer
+        # an operator confirms by hand. Published separately from
+        # `currencies` because it is NOT a gateway -- it cannot renew, and
+        # the plan arrives when a person approves it rather than when a
+        # signature verifies. `/pricing` needs both facts to decide
+        # whether a paid tier's button can do anything at all.
+        "manual_upi": {
+            "available": upi_manual.available(),
+            "currency": "inr",
+            "review_hours": upi_manual.review_hours(),
+            "renews": False,
+        },
     }
 
 
@@ -140,6 +154,42 @@ def my_billing(ctx: PlanContext = Depends(plan_context)) -> dict:
         },
         # So the account page can warn that a restart would lose this.
         "storage_durable": billing_store.durable(),
+        # A UPI transfer of theirs that is waiting on review, or was
+        # rejected. Somebody who has sent money needs to see that this
+        # service knows about it; somebody refused needs to see why,
+        # rather than finding their plan unchanged and no explanation.
+        "pending_payment": _pending_payment_view(ctx.user_id),
+        # Lets the account page offer the review queue to whoever can
+        # actually use it, without a second round trip to find out.
+        "is_operator": entitlements.is_operator(ctx.user_id),
+    }
+
+
+def _pending_payment_view(user_id: str) -> dict | None:
+    """The person's latest manual payment, if it still means anything.
+
+    An approved one is deliberately dropped: the plan it bought is
+    already what `plan_id` above reports, and repeating it as a pending
+    item would read like a second charge.
+    """
+    row = billing_store.latest_manual_payment(user_id)
+    if not row:
+        return None
+    status = str(row.get("status") or "")
+    if status not in (upi_manual.AWAITING_PAYMENT, upi_manual.AWAITING_REVIEW,
+                      upi_manual.REJECTED):
+        return None
+    plan = plans.get_plan(str(row.get("plan_id") or ""))
+    return {
+        "reference": str(row.get("reference") or ""),
+        "status": status,
+        "plan_id": plan.id,
+        "plan_name": plan.name,
+        "amount_minor": int(row.get("amount_minor") or 0),
+        "currency": str(row.get("currency") or "inr"),
+        "annual": bool(row.get("annual")),
+        "review_hours": upi_manual.review_hours(),
+        "decided_note": str(row.get("decided_note") or ""),
     }
 
 
@@ -323,3 +373,309 @@ async def stripe_webhook(request: Request) -> dict:
 @router.post("/webhook/razorpay")
 async def razorpay_webhook(request: Request) -> dict:
     return await _handle(request, "razorpay")
+
+
+# ------------------------------------------------- UPI, verified by hand
+#
+# The rail that exists when no gateway is configured. Read
+# `payments/upi_manual.py` before changing anything here; the one
+# invariant is that the only route below which writes a subscription is
+# the operator's approve, and it is gated on `entitlements.is_operator`.
+#
+# What a payer can do: ask for a payee and an amount, then say they have
+# sent it. Neither grants anything. What an operator can do: see the
+# queue, and -- having looked at their own bank or UPI app -- approve or
+# reject. The approval is this rail's equivalent of a signed webhook,
+# with a person where the signature would be.
+
+
+class UpiOrderIn(BaseModel):
+    plan_id: str = Field(..., description="A plan id from /billing/plans")
+    annual: bool = False
+
+
+class UpiSubmitIn(BaseModel):
+    payer_ref: str = Field(
+        ...,
+        description="The UTR or transaction id the payer's UPI app shows",
+    )
+
+
+class UpiDecisionIn(BaseModel):
+    decision: str = Field(..., description="approve or reject")
+    note: str = Field("", max_length=400)
+
+
+def _require_operator(user_id: str) -> str:
+    if not entitlements.is_operator(user_id):
+        raise HTTPException(
+            403,
+            "Only a configured operator can review payments. Set "
+            "WHICHCLOUD_UNLIMITED_OWNERS to your own Clerk user id.",
+        )
+    return user_id
+
+
+def _upi_view(row: dict, *, payee: upi_manual.UpiPayee | None = None) -> dict:
+    """One payment request as the browser sees it.
+
+    `payee` is passed only for the payer's own view of an unpaid
+    request -- the VPA and the `upi://` URI are where money goes, so they
+    are served to the one signed-in person who is about to send it and
+    are left out of the operator's queue listing, which does not need
+    them.
+    """
+    plan = plans.get_plan(str(row.get("plan_id") or ""))
+    annual = bool(row.get("annual"))
+    amount = int(row.get("amount_minor") or 0)
+    view = {
+        "reference": str(row.get("reference") or ""),
+        "plan_id": plan.id,
+        "plan_name": plan.name,
+        "annual": annual,
+        "currency": str(row.get("currency") or "inr"),
+        "amount_minor": amount,
+        "status": str(row.get("status") or ""),
+        "payer_ref": str(row.get("payer_ref") or ""),
+        "created_at": str(row.get("created_at") or ""),
+        "updated_at": str(row.get("updated_at") or ""),
+        "decided_note": str(row.get("decided_note") or ""),
+        "period_days": upi_manual.period_days(annual),
+        "review_hours": upi_manual.review_hours(),
+        # Repeated in every response because it is the thing most likely
+        # to be forgotten by whoever reads this payload next.
+        "granted": False,
+    }
+    if payee is not None:
+        view["payee_name"] = payee.name
+        view["vpa"] = payee.vpa
+        view["upi_uri"] = upi_manual.payment_uri(
+            amount, view["reference"], payee_info=payee
+        )
+    return view
+
+
+@router.post("/upi/order")
+def start_upi_order(
+    body: UpiOrderIn,
+    ctx: PlanContext = Depends(plan_context),
+) -> dict:
+    """Ask where to send a UPI transfer for a plan.
+
+    The amount comes from `plans.py`, exactly as it does for a card
+    checkout -- there is no amount field in the request for the same
+    reason there is none in `CheckoutIn`.
+    """
+    try:
+        payee = upi_manual.payee()
+    except upi_manual.UpiUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+    plan = plans.get_plan(body.plan_id)
+    if plan.id != body.plan_id.strip().lower():
+        raise HTTPException(400, f"no plan named {body.plan_id!r}")
+    if not plan.checkout_allowed:
+        raise HTTPException(
+            400,
+            f"{plan.name} is not self-serve. "
+            + (
+                "It is the free tier -- nothing to buy."
+                if plan.id == "free"
+                else "Contact sales@whichcloud.com; a transfer cannot buy an SLA."
+            ),
+        )
+
+    amount = plan.price_minor("inr", annual=body.annual)
+    if amount <= 0:
+        raise HTTPException(400, f"{plan.name} has no price in INR")
+
+    existing = billing_store.find_open_manual_payment(
+        ctx.user_id, plan.id, body.annual, amount
+    )
+    if existing:
+        # Pressing Upgrade twice, or reloading, returns the same
+        # reference rather than filling the operator's queue with
+        # duplicates of one customer. The payee is attached only while
+        # the transfer is still to be made -- the same rule `read_upi_order`
+        # follows, so the two routes cannot disagree about when "where to
+        # send money" is still a useful thing to say.
+        return _upi_view(
+            existing,
+            payee=payee
+            if str(existing.get("status")) == upi_manual.AWAITING_PAYMENT
+            else None,
+        )
+
+    row = None
+    for _ in range(5):
+        reference = upi_manual.new_reference()
+        if billing_store.get_manual_payment(reference):
+            continue  # 40 bits of randomness; this does not happen twice
+        row = billing_store.create_manual_payment(
+            reference=reference,
+            user_id=ctx.user_id,
+            plan_id=plan.id,
+            amount_minor=amount,
+            annual=body.annual,
+        )
+        if row:
+            break
+    if not row:
+        raise HTTPException(500, "could not record the payment request")
+    return _upi_view(row, payee=payee)
+
+
+def _owned_or_404(reference: str, user_id: str) -> dict:
+    """A request, if it is this caller's.
+
+    404 rather than 403 for someone else's reference: a 403 would confirm
+    that the reference exists, and references are short enough to guess
+    at if guessing told you anything.
+    """
+    if not upi_manual.valid_reference(reference):
+        raise HTTPException(404, "no such payment reference")
+    row = billing_store.get_manual_payment(reference)
+    if not row or str(row.get("user_id") or "") != user_id:
+        raise HTTPException(404, "no such payment reference")
+    return row
+
+
+@router.get("/upi/order/{reference}")
+def read_upi_order(
+    reference: str,
+    ctx: PlanContext = Depends(plan_context),
+) -> dict:
+    row = _owned_or_404(reference, ctx.user_id)
+    payee = None
+    if str(row.get("status")) == upi_manual.AWAITING_PAYMENT:
+        try:
+            payee = upi_manual.payee()
+        except upi_manual.UpiUnavailable:
+            # The rail was switched off between creating this request and
+            # opening it. The request is still real and still visible;
+            # there is just nowhere to send money, and the page says so
+            # rather than rendering a QR code for a blank VPA.
+            payee = None
+    return _upi_view(row, payee=payee)
+
+
+@router.post("/upi/order/{reference}/submitted")
+def submit_upi_order(
+    reference: str,
+    body: UpiSubmitIn,
+    ctx: PlanContext = Depends(plan_context),
+) -> dict:
+    """The payer says they have sent it. THIS GRANTS NOTHING.
+
+    It moves the request into the operator's review queue and returns
+    `granted: false`, which is the whole of what a payer's word is worth
+    on a rail with no signature.
+    """
+    row = _owned_or_404(reference, ctx.user_id)
+    status = str(row.get("status") or "")
+    if status != upi_manual.AWAITING_PAYMENT:
+        # Already submitted or already decided: report the current state
+        # rather than erroring, so a double-tap on a phone is a no-op.
+        return _upi_view(row)
+
+    try:
+        payer_ref = upi_manual.clean_payer_ref(body.payer_ref)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    if not billing_store.claim_manual_payment(reference, payer_ref):
+        return _upi_view(billing_store.get_manual_payment(reference) or row)
+
+    updated = billing_store.get_manual_payment(reference) or row
+    return _upi_view(updated)
+
+
+@router.get("/upi/review")
+def upi_review_queue(owner: str = Depends(current_owner)) -> dict:
+    """Everything waiting on the operator. Operator only."""
+    _require_operator(owner)
+    rows = billing_store.list_manual_payments(
+        (upi_manual.AWAITING_REVIEW, upi_manual.AWAITING_PAYMENT)
+    )
+    return {
+        "payments": [_upi_view(r) for r in rows],
+        "awaiting_review": sum(
+            1 for r in rows if str(r.get("status")) == upi_manual.AWAITING_REVIEW
+        ),
+        "payee_configured": upi_manual.available(),
+        "unavailable_reason": upi_manual.unavailable_reason(),
+    }
+
+
+@router.post("/upi/review/{reference}")
+def decide_upi_payment(
+    reference: str,
+    body: UpiDecisionIn,
+    owner: str = Depends(current_owner),
+) -> dict:
+    """Confirm or refuse a transfer. Operator only.
+
+    This is the only route in this file that grants a plan, and it exists
+    because somebody looked at a bank statement. The period is extended
+    from the later of now and any period already paid for, so approving a
+    renewal does not throw away days the customer still has.
+    """
+    _require_operator(owner)
+    decision = body.decision.strip().lower()
+    if decision not in {"approve", "reject"}:
+        raise HTTPException(400, "decision must be 'approve' or 'reject'")
+
+    if not upi_manual.valid_reference(reference):
+        raise HTTPException(404, "no such payment reference")
+    row = billing_store.get_manual_payment(reference)
+    if not row:
+        raise HTTPException(404, "no such payment reference")
+    if str(row.get("status")) not in upi_manual.OPEN_STATUSES:
+        raise HTTPException(
+            409,
+            f"{reference} was already {row.get('status')}; "
+            "nothing further to decide",
+        )
+
+    status = upi_manual.APPROVED if decision == "approve" else upi_manual.REJECTED
+    if not billing_store.decide_manual_payment(
+        reference, status=status, decided_by=owner, note=body.note
+    ):
+        # Another operator (or another tab) decided it in between.
+        raise HTTPException(409, f"{reference} was decided by someone else")
+
+    if decision == "reject":
+        return {
+            "reference": reference,
+            "status": status,
+            "granted": False,
+            "plan_id": "",
+        }
+
+    user_id = str(row.get("user_id") or "")
+    plan = plans.get_plan(str(row.get("plan_id") or ""))
+    days = upi_manual.period_days(bool(row.get("annual")))
+    current = billing_store.get_subscription(user_id) or {}
+    start = max(int(time.time()), int(current.get("period_end") or 0))
+    period_end = start + days * 86_400
+
+    billing_store.upsert_subscription(
+        user_id=user_id,
+        plan_id=plan.id,
+        gateway="upi",
+        gateway_customer_id="",
+        # Empty on purpose: there is no subscription object at any
+        # gateway to cancel, which is what makes `/billing/me` report
+        # `cancellable: false` for this rail. A manual period simply ends.
+        gateway_subscription_id="",
+        status="active",
+        period_end=period_end,
+    )
+    return {
+        "reference": reference,
+        "status": status,
+        "granted": True,
+        "plan_id": plan.id,
+        "user_id": user_id,
+        "period_end": period_end,
+    }

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Icon } from "@iconify/react";
 import { useAuth } from "@clerk/nextjs";
 import { ApiError, api, formatMinor, money } from "@/lib/api";
-import type { BillingCatalog } from "@/lib/api";
+import type { BillingCatalog, BillingMe } from "@/lib/api";
 import { TerraformLogo } from "@/components/Logo";
 
 interface PlanTier {
@@ -256,6 +256,10 @@ export default function PricingPage() {
   const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
   const [busyPlan, setBusyPlan] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string>("");
+  /** What the signed-in reader is already on. Without this the page sold
+   *  a Pro subscriber "Upgrade to Pro" as though they had never bought
+   *  it, and offered no way back to the plan they are paying for. */
+  const [me, setMe] = useState<BillingMe | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -265,10 +269,13 @@ export default function PricingPage() {
         if (!live) return;
         setCatalog(c);
         // Default to whatever this deployment can actually take. If only
-        // Razorpay is configured, showing dollars would be a lie.
-        if (!c.currencies.includes("usd") && c.currencies.includes("inr")) {
-          setCurrency("inr");
-        }
+        // Razorpay is configured, showing dollars would be a lie -- and
+        // so would dollars when the only way to pay at all is a UPI
+        // transfer, which is rupees by definition.
+        const inrOnly =
+          !c.currencies.includes("usd") &&
+          (c.currencies.includes("inr") || c.manual_upi?.available);
+        if (inrOnly) setCurrency("inr");
       })
       // A catalog that will not load is not worth blocking the page for:
       // the copy below still describes the plans, it just cannot transact.
@@ -278,7 +285,35 @@ export default function PricingPage() {
     };
   }, []);
 
-  const canCharge = (catalog?.currencies ?? []).includes(currency);
+  useEffect(() => {
+    if (!isSignedIn) return;
+    let live = true;
+    void (async () => {
+      try {
+        const token = await getToken();
+        if (!token) return;
+        const mine = await api.billingMe(token);
+        if (live) setMe(mine);
+      } catch {
+        /* The page still sells plans without knowing which one you have. */
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [isSignedIn, getToken]);
+
+  /** A gateway that charges this currency right now. */
+  const gatewayCharges = (catalog?.currencies ?? []).includes(currency);
+
+  /** The UPI transfer rail: rupees only, and only when a payee is set.
+   *  Kept separate from `gatewayCharges` everywhere, because the two buy
+   *  different things -- one renews and unlocks on a signature, the
+   *  other runs for a fixed term and unlocks when a person confirms it. */
+  const upiCharges = Boolean(
+    catalog?.manual_upi?.available && currency === "inr",
+  );
+  const canCharge = gatewayCharges || upiCharges;
   const showCurrencyToggle = (catalog?.currencies ?? []).length > 1;
 
   /** Price for a plan in the chosen currency, from the backend catalog.
@@ -315,14 +350,22 @@ export default function PricingPage() {
       try {
         const token = await getToken();
         if (!token) throw new Error("Your session expired. Please sign in again.");
-        const session = await api.billingCheckout(
-          { plan_id: planId, currency, annual },
-          token,
-        );
-        // Hand off to the gateway's own hosted page. Nothing is unlocked
-        // here: the plan is granted by the signed webhook, which is why
-        // `session.granted` is always false.
-        window.location.assign(session.url);
+        if (gatewayCharges) {
+          const session = await api.billingCheckout(
+            { plan_id: planId, currency, annual },
+            token,
+          );
+          // Hand off to the gateway's own hosted page. Nothing is unlocked
+          // here: the plan is granted by the signed webhook, which is why
+          // `session.granted` is always false.
+          window.location.assign(session.url);
+          return;
+        }
+        // No gateway, but a UPI payee is configured: open the transfer
+        // page, which shows a QR and takes the transaction id. Also
+        // grants nothing by itself -- an operator confirms it.
+        const order = await api.billingUpiOrder({ plan_id: planId, annual }, token);
+        router.push(`/checkout/upi/${order.reference}`);
       } catch (err) {
         setCheckoutError(
           err instanceof ApiError
@@ -334,7 +377,7 @@ export default function PricingPage() {
         setBusyPlan(null);
       }
     },
-    [annual, currency, getToken, isSignedIn, router],
+    [annual, currency, gatewayCharges, getToken, isSignedIn, router],
   );
 
   // ROI Calculator state
@@ -431,7 +474,10 @@ export default function PricingPage() {
 
           {/* A deployment with no payment keys set should say so here rather
               than let someone press a button that cannot work. */}
-          {catalog && catalog.currencies.length === 0 && (
+          {/* Only when there is genuinely no way to pay. With a UPI payee
+              configured there is one, so the notice would be false. */}
+          {catalog && catalog.currencies.length === 0 &&
+            !catalog.manual_upi?.available && (
             <p className="mx-auto mt-6 max-w-lg rounded-lg border border-line bg-surface px-4 py-2.5 text-[13px] text-ink-2">
               Online checkout is not enabled on this deployment yet. Email{" "}
               <a className="text-accent underline" href="mailto:sales@whichcloud.com">
@@ -440,6 +486,21 @@ export default function PricingPage() {
               to set a plan up.
             </p>
           )}
+
+          {catalog && catalog.currencies.length === 0 &&
+            catalog.manual_upi?.available && (
+              <p className="mx-auto mt-6 flex max-w-xl items-start gap-2.5 rounded-lg border border-line bg-surface px-4 py-3 text-left text-[13px] leading-relaxed text-ink-2">
+                <Icon icon="ph:qr-code-bold" className="mt-0.5 shrink-0 text-[16px] text-accent" />
+                <span>
+                  <strong className="font-semibold text-ink">Pay by UPI.</strong>{" "}
+                  Card checkout is not set up yet, so paid plans are bought by
+                  UPI transfer: you get a QR code and an amount, and the plan is
+                  switched on once the transfer is confirmed &mdash; usually
+                  within {catalog.manual_upi.review_hours} hours. It runs for a
+                  fixed term and does not auto-renew.
+                </span>
+              </p>
+            )}
 
           {checkoutError && (
             <p
@@ -464,20 +525,33 @@ export default function PricingPage() {
             const selfServe =
               catalog?.plans.find((p) => p.id === plan.id)?.checkout_allowed ??
               (plan.monthlyPrice > 0 && plan.id !== "enterprise");
+            /* "owner" is the configured operator exemption, not a purchase,
+               so it must not badge a tier as bought. */
+            const current = Boolean(
+              me && me.plan_id === plan.id && me.status !== "owner",
+            );
 
             return (
               <div
                 key={plan.id}
                 className={`relative flex flex-col justify-between rounded-2xl border p-7 transition-all duration-200 ${
-                  plan.popular
-                    ? "border-accent bg-surface shadow-xl ring-2 ring-accent/20"
-                    : "border-line bg-surface/60 hover:border-line-strong hover:bg-surface"
+                  current
+                    ? "border-emerald-500/50 bg-surface ring-2 ring-emerald-500/20"
+                    : plan.popular
+                      ? "border-accent bg-surface shadow-xl ring-2 ring-accent/20"
+                      : "border-line bg-surface/60 hover:border-line-strong hover:bg-surface"
                 }`}
               >
-                {plan.badge && (
-                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 rounded-full bg-accent px-3 py-1 text-[11.5px] font-semibold uppercase tracking-wider text-canvas shadow-sm">
-                    {plan.badge}
+                {current ? (
+                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 rounded-full bg-emerald-500 px-3 py-1 text-[11.5px] font-semibold uppercase tracking-wider text-white shadow-sm">
+                    Your plan
                   </div>
+                ) : (
+                  plan.badge && (
+                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 rounded-full bg-accent px-3 py-1 text-[11.5px] font-semibold uppercase tracking-wider text-canvas shadow-sm">
+                      {plan.badge}
+                    </div>
+                  )
                 )}
 
                 <div>
@@ -560,7 +634,18 @@ export default function PricingPage() {
 
                 {/* CTA Button */}
                 <div className="mt-8 pt-4">
-                  {selfServe ? (
+                  {current ? (
+                    /* Already paying for this one. Selling it again is how
+                       a customer ends up with two subscriptions and a
+                       support ticket; the useful thing to offer is the
+                       page where they can see and change what they have. */
+                    <Link
+                      href="/account"
+                      className="block w-full rounded-xl border border-emerald-500/40 bg-emerald-500/10 py-3 text-center text-[15px] font-semibold text-emerald-400 transition-colors hover:bg-emerald-500/15"
+                    >
+                      Manage your plan
+                    </Link>
+                  ) : selfServe ? (
                     <button
                       type="button"
                       onClick={() => startCheckout(plan.id)}
@@ -572,12 +657,16 @@ export default function PricingPage() {
                       }`}
                     >
                       {busyPlan === plan.id
-                        ? "Opening checkout\u2026"
+                        ? upiCharges && !gatewayCharges
+                          ? "Opening payment\u2026"
+                          : "Opening checkout\u2026"
                         : !canCharge
                           ? "Checkout unavailable"
-                          : isSignedIn
-                            ? plan.ctaText
-                            : `Sign in to ${plan.ctaText.toLowerCase()}`}
+                          : !isSignedIn
+                            ? `Sign in to ${plan.ctaText.toLowerCase()}`
+                            : upiCharges && !gatewayCharges
+                              ? `Pay by UPI \u00b7 ${price}`
+                              : plan.ctaText}
                     </button>
                   ) : (
                     <Link
@@ -592,11 +681,18 @@ export default function PricingPage() {
                     </Link>
                   )}
                   <p className="mt-2 text-center text-[11.5px] text-ink-3">
-                    {plan.monthlyPrice === 0
-                      ? "No credit card required"
-                      : selfServe
-                        ? `Cancel anytime \u00b7 ${currency === "inr" ? "UPI, cards & netbanking" : "Secure card payment"}`
-                        : "Custom contract & invoicing"}
+                    {current
+                      ? "Change or cancel from your account"
+                      : plan.monthlyPrice === 0
+                        ? "No credit card required"
+                        : !selfServe
+                          ? "Custom contract & invoicing"
+                          : upiCharges && !gatewayCharges
+                            ? /* Not "cancel anytime": a transfer buys a term
+                                 and stops. Saying otherwise would promise a
+                                 refund path that does not exist. */
+                              `${plan.annualPricePerMonth && annual ? "One year" : "One month"} \u00b7 confirmed by a person`
+                            : `Cancel anytime \u00b7 ${currency === "inr" ? "UPI, cards & netbanking" : "Secure card payment"}`}
                   </p>
                 </div>
               </div>

@@ -684,6 +684,51 @@ export interface BillingCatalog {
    *  gateway is configured -- the toggle must not offer INR and then 503. */
   currencies: string[];
   gateways: Record<string, boolean>;
+  /** The UPI transfer rail, which works when `currencies` is empty.
+   *
+   *  Deliberately NOT folded into `currencies`: it is not a gateway. It
+   *  cannot renew, and the plan arrives when a person has checked their
+   *  bank rather than when a signature verifies, so a page offering it
+   *  has to say something different from "pay by card". */
+  manual_upi: {
+    available: boolean;
+    currency: string;
+    review_hours: number;
+    renews: boolean;
+  };
+}
+
+/** One UPI payment request. `granted` is always false -- see below. */
+export interface UpiOrder {
+  reference: string;
+  plan_id: string;
+  plan_name: string;
+  annual: boolean;
+  currency: string;
+  amount_minor: number;
+  status: "awaiting_payment" | "awaiting_review" | "approved" | "rejected";
+  payer_ref: string;
+  created_at: string;
+  updated_at: string;
+  decided_note: string;
+  period_days: number;
+  review_hours: number;
+  /** Always false. Nothing a payer does grants a plan on this rail: an
+   *  operator confirms the transfer, and that is what writes the
+   *  subscription. Repeated on every response so no caller can forget. */
+  granted: false;
+  /** Only present while the request is still awaiting payment -- where to
+   *  send money is shown to the one person who is about to send it. */
+  payee_name?: string;
+  vpa?: string;
+  upi_uri?: string;
+}
+
+export interface UpiReviewQueue {
+  payments: UpiOrder[];
+  awaiting_review: number;
+  payee_configured: boolean;
+  unavailable_reason: string;
 }
 
 export interface BillingMe {
@@ -706,6 +751,22 @@ export interface BillingMe {
   features: Record<string, boolean>;
   /** False on the SQLite fallback, where a restart loses subscriptions. */
   storage_durable: boolean;
+  /** A UPI transfer of theirs that is waiting, or was refused. Null when
+   *  there is nothing outstanding -- an approved one is not repeated here,
+   *  because the plan it bought is already what `plan_id` reports. */
+  pending_payment: {
+    reference: string;
+    status: string;
+    plan_id: string;
+    plan_name: string;
+    amount_minor: number;
+    currency: string;
+    annual: boolean;
+    review_hours: number;
+    decided_note: string;
+  } | null;
+  /** Whether this caller can review other people's transfers. */
+  is_operator: boolean;
 }
 
 export interface BillingCheckout {
@@ -1125,6 +1186,51 @@ export const api = {
     body: { plan_id: string; currency: string; annual: boolean },
     token: string,
   ) => postJson<BillingCheckout>("/billing/checkout", body, { token }),
+
+  /** Ask where to send a UPI transfer for a plan.
+   *
+   *  No amount is sent, for the same reason `billingCheckout` sends none:
+   *  the price is read from the backend catalog, so there is nothing here
+   *  for a tampered request to change. Pressing this twice returns the
+   *  same reference rather than queueing a duplicate. */
+  billingUpiOrder: (
+    body: { plan_id: string; annual: boolean },
+    token: string,
+  ) => postJson<UpiOrder>("/billing/upi/order", body, { token }),
+
+  /** One payment request of the caller's own. 404 for anybody else's. */
+  billingUpiOrderGet: (reference: string, token: string) =>
+    get<UpiOrder>(`/billing/upi/order/${encodeURIComponent(reference)}`, 0, token),
+
+  /** Tell the service a transfer has been sent. GRANTS NOTHING: it moves
+   *  the request into an operator's queue, and the response says so. */
+  billingUpiSubmitted: (reference: string, payerRef: string, token: string) =>
+    postJson<UpiOrder>(
+      `/billing/upi/order/${encodeURIComponent(reference)}/submitted`,
+      { payer_ref: payerRef },
+      { token },
+    ),
+
+  /** The operator's review queue. 403 for everyone else. */
+  billingUpiReview: (token: string) =>
+    get<UpiReviewQueue>("/billing/upi/review", 0, token),
+
+  /** Confirm or refuse one transfer. Operator only; approving is the act
+   *  that grants the plan. */
+  billingUpiDecide: (
+    reference: string,
+    decision: "approve" | "reject",
+    token: string,
+    note = "",
+  ) =>
+    postJson<{
+      reference: string; status: string; granted: boolean;
+      plan_id: string; user_id?: string; period_end?: number;
+    }>(
+      `/billing/upi/review/${encodeURIComponent(reference)}`,
+      { decision, note },
+      { token },
+    ),
 
   /** Cancel at period end. Access continues until the paid period runs out. */
   billingCancel: (token: string) =>

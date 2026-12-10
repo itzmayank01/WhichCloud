@@ -40,13 +40,19 @@ test.describe("Monetization & Projects QA", () => {
     await expect(page.locator("text=Team & Scale")).toBeVisible();
     await expect(page.locator("text=Starter / Free")).toBeVisible();
 
-    // Default is annual: Pro is $24
-    await expect(page.getByText("$24", { exact: true }).first()).toBeVisible();
+    /* Default is annual: Pro is $24 a month, or Rs 2,070 where rupees are
+       the only currency this deployment can charge in. Both are asserted
+       because the page picks the currency it can actually TAKE -- once a
+       UPI payee is configured and no card gateway is, dollars would be a
+       price nobody can pay, so the page shows rupees and this test must
+       not then fail for the page being right. */
+    const annualPro = page.getByText(/^(\$24|\u20B92,070)$/).first();
+    await expect(annualPro).toBeVisible();
 
     // Toggle to monthly
     const toggleButton = page.locator('button[role="switch"]');
     await toggleButton.click();
-    await expect(page.getByText("$29", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(/^(\$29|\u20B92,490)$/).first()).toBeVisible();
 
     // ROI calculator check
     const slider = page.locator("#spend-slider");

@@ -124,6 +124,23 @@ def _unlimited_owners() -> frozenset[str]:
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
 
 
+def is_operator(user_id: str) -> bool:
+    """Is this caller one of the configured owners of the deployment?
+
+    A public name for the exemption list, because something other than
+    entitlements now needs it: confirming a UPI transfer that arrived in
+    the operator's own bank account is an operator's act, and the route
+    that does it must be gated on the same list rather than on a second,
+    separately-configurable idea of who is in charge.
+
+    Reuses `WHICHCLOUD_UNLIMITED_OWNERS` deliberately. Two lists would
+    drift, and the capabilities coincide: whoever is already trusted to
+    hold every entitlement without paying is whoever owns the bank
+    account the money lands in.
+    """
+    return bool(user_id) and user_id in _unlimited_owners()
+
+
 def plan_id_for(user_id: str) -> str:
     """The plan this user is entitled to right now.
 

@@ -207,6 +207,69 @@ export default function AccountPage() {
         </p>
       )}
 
+      {/* A transfer of theirs that is waiting, or was refused. Someone who
+          has sent money needs to see that this service knows about it;
+          someone refused needs to see why, rather than finding their plan
+          unchanged and no explanation anywhere. */}
+      {me?.pending_payment && (
+        <div
+          className={`mt-6 rounded-xl border px-4 py-3.5 ${
+            me.pending_payment.status === "rejected"
+              ? "border-red-500/30 bg-red-500/10"
+              : "border-amber-500/30 bg-amber-500/10"
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <Icon
+              icon={
+                me.pending_payment.status === "rejected"
+                  ? "ph:x-circle-bold"
+                  : "ph:clock-countdown-bold"
+              }
+              className={`mt-0.5 shrink-0 text-[17px] ${
+                me.pending_payment.status === "rejected"
+                  ? "text-red-400"
+                  : "text-amber-300"
+              }`}
+            />
+            <div className="min-w-0 text-[13.5px] leading-relaxed">
+              {me.pending_payment.status === "awaiting_payment" && (
+                <p className="text-amber-200">
+                  You started a UPI payment for {me.pending_payment.plan_name}{" "}
+                  and have not sent it yet.{" "}
+                  <Link
+                    href={`/checkout/upi/${me.pending_payment.reference}`}
+                    className="font-semibold underline underline-offset-2"
+                  >
+                    Finish it
+                  </Link>
+                  .
+                </p>
+              )}
+              {me.pending_payment.status === "awaiting_review" && (
+                <p className="text-amber-200">
+                  Your UPI transfer for {me.pending_payment.plan_name} is being
+                  checked &mdash; usually within{" "}
+                  {me.pending_payment.review_hours} hours. Nothing is unlocked
+                  until someone confirms the money arrived. Reference{" "}
+                  <span className="font-mono">{me.pending_payment.reference}</span>.
+                </p>
+              )}
+              {me.pending_payment.status === "rejected" && (
+                <p className="text-red-300">
+                  Your last UPI payment was not confirmed.{" "}
+                  {me.pending_payment.decided_note ||
+                    "No matching credit was found for that reference."}{" "}
+                  Quote{" "}
+                  <span className="font-mono">{me.pending_payment.reference}</span>{" "}
+                  if you get in touch.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <section className="mt-8 rounded-2xl border border-line bg-surface p-7">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -228,11 +291,18 @@ export default function AccountPage() {
           <p className="mt-4 text-[14px] text-ink-2">
             {me.status === "cancel_at_period_end"
               ? `Access continues until ${dateOf(me.period_end)}.`
-              : `Renews ${dateOf(me.period_end)}.`}
+              : me.gateway === "upi"
+                ? /* A one-off transfer cannot authorise a future one, so
+                     this term ends rather than renewing. Saying "renews"
+                     would have people expecting to keep their plan. */
+                  `Ends ${dateOf(me.period_end)} \u2014 does not auto-renew.`
+                : `Renews ${dateOf(me.period_end)}.`}
             {me.gateway && (
               <span className="text-ink-3">
                 {" "}
-                Billed via {me.gateway === "razorpay" ? "Razorpay" : "Stripe"}.
+                {me.gateway === "upi"
+                  ? "Paid by UPI transfer."
+                  : `Billed via ${me.gateway === "razorpay" ? "Razorpay" : "Stripe"}.`}
               </span>
             )}
           </p>
@@ -314,6 +384,15 @@ export default function AccountPage() {
           {me?.plan_id === "free" ? "See plans" : "Change plan"}
         </Link>
 
+        {me?.is_operator && (
+          <Link
+            href="/account/payments"
+            className="rounded-xl border border-line px-5 py-2.5 text-[14.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+          >
+            Review UPI payments
+          </Link>
+        )}
+
         {me?.cancellable && me.status !== "cancel_at_period_end" && (
           <>
             {confirming ? (
@@ -352,8 +431,10 @@ export default function AccountPage() {
 
       <p className="mt-8 text-[12.5px] leading-relaxed text-ink-3">
         Cancelling keeps your plan running until the end of the period you have
-        already paid for; nothing is refunded or cut off early. Card and UPI
-        details are held by Stripe and Razorpay, never by WhichCloud.
+        already paid for; nothing is refunded or cut off early. Card details
+        are held by Stripe and Razorpay, never by WhichCloud. A UPI transfer
+        goes directly from your bank to ours and leaves no card details
+        anywhere \u2014 we store only the reference you give us.
       </p>
     </main>
   );
