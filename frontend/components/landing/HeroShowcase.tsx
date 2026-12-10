@@ -442,6 +442,17 @@ function Card({
 }) {
   const [hovered, setHovered] = useState(false);
 
+  /** Padding that keeps a side panel's content out from under the centre
+   *  one. Only at `lg`: below that the three panels stack and nothing
+   *  overlaps anything, so the extra inset would just be a dent in the
+   *  left or right margin of a full-width card. */
+  const inset =
+    slide === "left"
+      ? "lg:pr-[58px]"
+      : slide === "right"
+        ? "lg:pl-[58px]"
+        : "";
+
   return (
     /* Pointing at a side panel steps it out from under the centre without
        changing what is in front of what. The stacking order stays fixed, so
@@ -499,7 +510,23 @@ function Card({
         }
       >
       <div className="flex h-full flex-col rounded-2xl border border-line bg-surface elev-2 transition-shadow duration-300 group-hover:elev-3">
-        <div className="flex items-center gap-3 border-b border-line px-5 py-4">
+        {/* The overlapped edge, kept clear. The centre panel is laid over
+            each side panel by 4% of the stage -- about 51px at full width,
+            which is more than the 20px of padding a card has, so anything
+            sitting in that strip is behind the centre card rather than
+            beside it.
+
+            This inset used to be written on the body alone. The header was
+            left at its own padding, and the result was a side panel whose
+            icon was 30px of 36 behind the centre card: not obviously
+            covered, just a sliver of icon apparently hanging outside the
+            card's own border, with the heading pressed up against it. It
+            looked like a rendering fault rather than a layered composition.
+
+            One constant for both rows now, because the thing they are
+            clearing is one thing. Two copies of a measurement is how the
+            header came to disagree with the body in the first place. */}
+        <div className={`flex items-center gap-3 border-b border-line px-5 py-4 ${inset}`}>
           {HEAD_ICON[icon]}
           <div className="min-w-0">
             <p className="font-mono text-[10.5px] uppercase tracking-[0.11em] text-ink-3">
@@ -510,15 +537,7 @@ function Card({
             </p>
           </div>
         </div>
-        <div
-          className={`flex flex-1 flex-col px-5 py-5 sm:px-6 ${
-            slide === "left"
-              ? "lg:pr-[58px]"
-              : slide === "right"
-                ? "lg:pl-[58px]"
-                : ""
-          }`}
-        >
+        <div className={`flex flex-1 flex-col px-5 py-5 sm:px-6 ${inset}`}>
           {children}
         </div>
       </div>
