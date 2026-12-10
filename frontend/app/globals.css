@@ -325,11 +325,11 @@ body {
 @keyframes sleigh-bob {
   0%,
   100% {
-    transform: translateY(0);
+    transform: translateY(0) rotate(-1.5deg);
   }
 
   50% {
-    transform: translateY(-7px);
+    transform: translateY(-14px) rotate(1.5deg);
   }
 }
 

@@ -85,12 +85,12 @@ export function SeasonalDecor() {
       <div
         aria-hidden="true"
         data-testid="santa"
-        className="pointer-events-none fixed left-0 top-20 z-10 select-none motion-reduce:hidden"
+        className="pointer-events-none fixed left-0 top-20 z-10 select-none text-ink-2 motion-reduce:hidden"
       >
-        <div className="animate-[sleigh_50s_linear_infinite] text-[28px] leading-none will-change-transform">
-          <span className="inline-block animate-[sleigh-bob_2.6s_ease-in-out_infinite]">
-            🦌🛷🎅
-          </span>
+        <div className="animate-[sleigh_50s_linear_infinite] will-change-transform">
+          <div className="animate-[sleigh-bob_5.2s_ease-in-out_infinite]">
+            <Sleigh />
+          </div>
         </div>
       </div>
 
@@ -132,5 +132,55 @@ export function SeasonalDecor() {
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * Line-art sleigh in the site's own ink, with one red accent and a trail of
+ * fading sparkles. Drawn as SVG rather than emoji: emoji render differently
+ * on every platform, face the wrong way when mirrored, and cannot pick up the
+ * theme. Strokes use currentColor, so it reads in light and dark alike.
+ */
+function Sleigh() {
+  return (
+    <svg
+      viewBox="0 0 260 80"
+      className="h-[56px] w-[182px] overflow-visible md:h-[72px] md:w-[234px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {/* sparkle trail */}
+      <g stroke="none" fill="#e8b84a">
+        <circle cx="10" cy="46" r="1.6" opacity=".25" />
+        <circle cx="26" cy="40" r="2" opacity=".4" />
+        <path d="M44 36l1.6 3.4 3.4 1.6-3.4 1.6L44 46l-1.6-3.4L39 41l3.4-1.6z" opacity=".65" />
+        <circle cx="62" cy="50" r="1.6" opacity=".5" />
+      </g>
+      {/* reins */}
+      <path d="M118 44C140 38 160 36 178 38" strokeWidth="1.2" opacity=".7" />
+      {/* lead reindeer */}
+      <g>
+        <path d="M184 40c8-1 16 0 22 2l8-8" />
+        <path d="M214 34l6-6 8 2-3 6-6 3" />
+        <path d="M222 28l-2-9m2 9l5-8m-5 8l-7-5" strokeWidth="1.6" />
+        <circle cx="229" cy="31" r="1.5" fill="#d64545" stroke="none" />
+        <path d="M188 42l-10 12-6 6m16-18l-2 14 2 8m22-16l6 12 7 4m-9-18l-6 8-8 6" />
+      </g>
+      {/* sleigh */}
+      <g>
+        <path d="M70 58c-14 0-18-10-12-14" strokeWidth="2.4" />
+        <path d="M70 58h56c8 0 12-6 10-12" strokeWidth="2.4" />
+        <path d="M80 56V44c0-4 3-6 7-6h38c4 0 7 2 7 6l-3 12" fill="#d64545" fillOpacity=".92" stroke="#b83232" />
+        <path d="M84 58v-4m34 4v-4" />
+        {/* Santa and sack */}
+        <circle cx="106" cy="36" r="5.2" fill="currentColor" fillOpacity=".08" />
+        <path d="M101 33c1-8 9-9 12-3l3-4-3-1" fill="#d64545" stroke="#b83232" />
+        <circle cx="116" cy="25.5" r="2" fill="#fff" stroke="currentColor" strokeWidth="1" />
+        <path d="M86 40c-6-8 2-16 8-12 3 2 4 6 2 10z" fill="#e8b84a" fillOpacity=".85" stroke="#b9892a" />
+      </g>
+    </svg>
   );
 }
