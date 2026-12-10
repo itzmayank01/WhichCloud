@@ -10,6 +10,7 @@ import { PipelineSection } from "@/components/landing/PipelineSection";
 import { HeroPrompt } from "@/components/landing/HeroPrompt";
 import { HeroShowcaseSection } from "@/components/landing/HeroShowcaseSection";
 import { ShimmerBlock } from "@/components/ui/ShimmerBlock";
+import { JingleBells } from "@/components/seasonal/JingleBells";
 import { AskBadge, ChartBadge } from "@/components/landing/Badges";
 import { Provenance } from "@/components/landing/Provenance";
 import {
@@ -168,6 +169,13 @@ function Loading({ height }: { height: number }) {
 export default function Home() {
   return (
     <>
+      {/* The jingle, on the landing page only and in season only. It
+          decides for itself whether to make a sound at all -- see the
+          component, which checks the calendar, the decorations switch,
+          prefers-reduced-motion and whether this session has already
+          heard it. Renders nothing the rest of the year. */}
+      <JingleBells />
+
       {/* hero */}
       <section className="px-6 pt-12 pb-14 text-center sm:pt-16">
         <h1 className="mx-auto max-w-3xl text-balance text-[clamp(2.125rem,4.6vw,3.25rem)] font-semibold leading-[1.05] tracking-[-0.03em]">
