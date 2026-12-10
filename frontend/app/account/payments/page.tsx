@@ -18,9 +18,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@iconify/react";
-import { useAuth } from "@clerk/nextjs";
+import { useAuth, useUser } from "@clerk/nextjs";
 import { ApiError, api, formatMinor } from "@/lib/api";
 import type { UpiOrder, UpiReviewQueue } from "@/lib/api";
+import PayoutSettings from "./PayoutSettings";
+import OperatorBootstrap from "./OperatorBootstrap";
 
 function ago(iso: string): string {
   if (!iso) return "";
@@ -35,7 +37,13 @@ function ago(iso: string): string {
 
 export default function PaymentReviewPage() {
   const { isLoaded, isSignedIn, getToken } = useAuth();
+  const { user } = useUser();
   const [queue, setQueue] = useState<UpiReviewQueue | null>(null);
+  /** True once the review route has answered 403. Distinguished from a
+   *  generic error because it is not a failure: it is the normal answer
+   *  for a signed-in account that is not an operator, and the useful
+   *  response is to show them how to become one rather than an alarm. */
+  const [notOperator, setNotOperator] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -50,13 +58,19 @@ export default function PaymentReviewPage() {
         return;
       }
       setQueue(await api.billingUpiReview(token));
+      setNotOperator(false);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError || err instanceof Error
-          ? err.message
-          : "Could not load the queue.",
-      );
+      if (err instanceof ApiError && err.status === 403) {
+        setNotOperator(true);
+        setError("");
+      } else {
+        setError(
+          err instanceof ApiError || err instanceof Error
+            ? err.message
+            : "Could not load the queue.",
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -123,6 +137,17 @@ export default function PaymentReviewPage() {
     );
   }
 
+  if (notOperator) {
+    return (
+      <main className="mx-auto max-w-3xl px-6 py-16">
+        <Link href="/account" className="text-[13px] text-ink-3 hover:text-ink-2">
+          &larr; Plan &amp; billing
+        </Link>
+        <OperatorBootstrap userId={user?.id ?? ""} />
+      </main>
+    );
+  }
+
   const awaiting = (queue?.payments ?? []).filter(
     (p) => p.status === "awaiting_review",
   );
@@ -153,15 +178,11 @@ export default function PaymentReviewPage() {
         </p>
       )}
 
-      {queue && !queue.payee_configured && (
-        <p className="mt-6 flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-[13.5px] leading-relaxed text-amber-200">
-          <Icon icon="ph:warning-bold" className="mt-0.5 shrink-0 text-[16px]" />
-          <span>
-            No UPI payee is configured, so nobody can start a new payment.{" "}
-            {queue.unavailable_reason}
-          </span>
-        </p>
-      )}
+      {/* This used to be a warning that no payee was configured. A
+          warning was the wrong thing to show somebody who is both the
+          only person who can fix it and already standing in front of
+          the setting, so it is the setting itself now. */}
+      <PayoutSettings getToken={getToken} onChange={load} />
 
       {queue && awaiting.length === 0 && (
         <p className="mt-8 rounded-2xl border border-line bg-surface px-5 py-8 text-center text-[14px] text-ink-3">

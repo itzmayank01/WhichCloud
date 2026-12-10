@@ -167,7 +167,9 @@ def test_the_amount_in_the_uri_is_exact_rupees(configured):
 
 
 def test_the_uri_carries_the_payee_amount_and_reference(configured):
-    uri = upi_manual.payment_uri(249_000, "WC-23456789")
+    uri = upi_manual.payment_uri(
+        249_000, "WC-23456789", payee_info=upi_manual.payee()
+    )
     assert uri.startswith("upi://pay?")
     assert "pa=operator%40okhdfcbank" in uri
     assert "am=2490.00" in uri

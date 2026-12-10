@@ -724,6 +724,34 @@ export interface UpiOrder {
   upi_uri?: string;
 }
 
+/** How this deployment is configured to take UPI, for the operator.
+ *
+ *  `source` is the point of this type. A payout address can come from the
+ *  deploy environment or from the operator's own saved settings, and an
+ *  operator looking at a rail that is pointing somewhere unexpected needs
+ *  to know which copy is in force before they try to change it. */
+export interface UpiSettings {
+  available: boolean;
+  /** "settings" when an operator saved it here, "env" when it came from
+   *  the deploy, "" when this rail is off. */
+  source: "settings" | "env" | "";
+  /** The saved address, empty when the environment is the source. Not a
+   *  secret: every payer is shown it on the checkout page. */
+  vpa: string;
+  payee_name: string;
+  review_hours: number;
+  unavailable_reason: string;
+  env_vpa_set: boolean;
+  /** False on the SQLite fallback, where a restart forgets this. The page
+   *  must say so: an operator who saves an address and loses it on the
+   *  next restart finds out when a customer cannot pay. */
+  durable: boolean;
+  set_by: string;
+  updated_at: string;
+  vpa_env: string;
+  payee_env: string;
+}
+
 export interface UpiReviewQueue {
   payments: UpiOrder[];
   awaiting_review: number;
@@ -1214,6 +1242,34 @@ export const api = {
   /** The operator's review queue. 403 for everyone else. */
   billingUpiReview: (token: string) =>
     get<UpiReviewQueue>("/billing/upi/review", 0, token),
+
+  /** How UPI is configured here. Operator only. */
+  billingUpiSettings: (token: string) =>
+    get<UpiSettings>("/billing/upi/settings", 0, token),
+
+  /** Set or clear the payout address. Operator only.
+   *
+   *  This is the route that switches the payment rail on. It is a product
+   *  setting rather than a deploy variable because the address belongs to
+   *  the operator, not to the environment -- and because leaving it in the
+   *  environment is why this deployment went months unable to take money.
+   *
+   *  A rejected address changes nothing server-side: validation happens
+   *  before the write, and the write is read back, so a 400 here means the
+   *  old configuration is still exactly as it was. */
+  billingUpiSaveSettings: (
+    body: {
+      vpa: string;
+      payee_name: string;
+      review_hours: number;
+      clear?: boolean;
+    },
+    token: string,
+  ) => postJson<UpiSettings & { cleared: boolean }>(
+    "/billing/upi/settings",
+    body,
+    { token },
+  ),
 
   /** Confirm or refuse one transfer. Operator only; approving is the act
    *  that grants the plan. */

@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS billing_manual_payments (
 );
 CREATE INDEX IF NOT EXISTS billing_manual_by_status
     ON billing_manual_payments (status, created_at);
+CREATE TABLE IF NOT EXISTS billing_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_val TEXT NOT NULL,
+    set_by      TEXT NOT NULL DEFAULT '',
+    updated_at  TEXT NOT NULL
+);
 """
 
 _SQLITE_SCHEMA = _PG_SCHEMA.replace("BIGINT", "INTEGER")
@@ -401,6 +407,56 @@ def put_gateway_ref(key: str, value: str) -> None:
         """,
         (key, value, _now()),
     )
+
+
+# ---------------------------------------------------------------- settings
+#
+# Operator-set configuration that does not belong in a deploy. The one
+# thing stored here today is the UPI payout address, and it is here for a
+# specific reason: it is the operator's own banking detail, it changes
+# without a code change, and keeping it in an environment variable meant
+# the payment rail stayed switched off until somebody redeployed.
+#
+# `set_by` is recorded because this is where money goes. A payout address
+# that changed with no trace of who changed it is the one audit question
+# that matters here.
+
+
+def get_setting(key: str) -> str:
+    row = _execute(
+        "SELECT setting_val FROM billing_settings WHERE setting_key = ?",
+        (key,),
+        fetch="one",
+    )
+    return str((row or {}).get("setting_val", "") or "")
+
+
+def put_setting(key: str, value: str, *, set_by: str = "") -> None:
+    _execute(
+        """
+        INSERT INTO billing_settings (setting_key, setting_val, set_by, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (setting_key) DO UPDATE SET
+            setting_val = excluded.setting_val,
+            set_by      = excluded.set_by,
+            updated_at  = excluded.updated_at
+        """,
+        (key, value, set_by, _now()),
+    )
+
+
+def setting_meta(key: str) -> dict:
+    """Who last set this, and when. Empty dict when never set."""
+    row = _execute(
+        "SELECT set_by, updated_at FROM billing_settings WHERE setting_key = ?",
+        (key,),
+        fetch="one",
+    )
+    return dict(row) if row else {}
+
+
+def delete_setting(key: str) -> None:
+    _execute("DELETE FROM billing_settings WHERE setting_key = ?", (key,))
 
 
 # -------------------------------------------------------- manual payments

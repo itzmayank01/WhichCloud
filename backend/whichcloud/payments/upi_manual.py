@@ -114,46 +114,89 @@ class UpiPayee:
     review_hours: int
 
 
-def review_hours() -> int:
-    raw = env(REVIEW_HOURS_ENV)
+def clamp_hours(raw: object) -> int:
+    """A review-window promise this deployment can actually keep.
+
+    Clamped rather than trusted, wherever the number came from: a 0 would
+    promise an instant review that no human can keep, and a 10000 is a
+    typo. Anything unparseable falls back to the default rather than
+    raising, because a bad review window is cosmetic -- it must never be
+    the reason a payer cannot be shown where to send money.
+    """
     try:
-        hours = int(raw)
+        hours = int(str(raw).strip())
     except (TypeError, ValueError):
         return DEFAULT_REVIEW_HOURS
-    # Clamped rather than trusted: a 0 would promise an instant review
-    # that no human can keep, and a 10000 is a typo.
     return max(1, min(hours, 14 * 24))
 
 
-def payee() -> UpiPayee:
-    """The configured payee, or raise.
+def review_hours() -> int:
+    return clamp_hours(env(REVIEW_HOURS_ENV))
 
-    Raises rather than returning a sentinel because every caller that
-    wants this is about to show somebody where to send money, and there
-    is no safe way to continue without it.
+
+def validate_payee(
+    vpa: str,
+    name: str,
+    *,
+    hours: object = None,
+    where: str = "",
+    name_where: str = "",
+) -> UpiPayee:
+    """Check a payee pair from any source, or raise `UpiUnavailable`.
+
+    The same three checks guard every way a payout address can reach this
+    service -- an environment variable at deploy time, or the operator
+    typing it into their own settings page -- because the cost of a wrong
+    one does not depend on how it arrived.
+
+    `where` and `name_where` name the two fields as the operator sees
+    them, so the error says which copy to go and fix. That matters more
+    than it looks: the half-configured case is an address with no payee
+    name, and an operator can only act on it if they are told the exact
+    name of the field that is missing. Defaults name the environment
+    variables, which is where this configuration lived first.
     """
-    vpa = env(VPA_ENV)
-    name = env(PAYEE_ENV)
+    label_vpa = where or VPA_ENV
+    label_name = name_where or PAYEE_ENV
+    vpa = (vpa or "").strip()
+    name = (name or "").strip()
     if not vpa:
-        raise UpiUnavailable(
-            f"UPI payment is not set up: {VPA_ENV} is unset"
-        )
+        raise UpiUnavailable(f"UPI payment is not set up: {label_vpa} is unset")
     if not _VPA.match(vpa):
         # Named explicitly. A malformed VPA is the one configuration
         # error here whose cost is a customer's money going nowhere
         # recoverable, so it fails loudly instead of being passed on to
         # a payer's app to reject -- or worse, accept.
         raise UpiUnavailable(
-            f"{VPA_ENV} is not a valid UPI address: expected "
+            f"{label_vpa} is not a valid UPI address: expected "
             "`name@bank`, with no spaces"
         )
     if not name:
         raise UpiUnavailable(
-            f"UPI payment is half-configured: {VPA_ENV} is set but "
-            f"{PAYEE_ENV} is not, so the payer's app would show no payee "
+            f"UPI payment is half-configured: {label_vpa} is set but "
+            f"{label_name} is not, so the payer's app would show no payee "
             "name. Refusing to ask anyone for money."
         )
-    return UpiPayee(vpa=vpa, name=name, review_hours=review_hours())
+    return UpiPayee(vpa=vpa, name=name, review_hours=clamp_hours(hours))
+
+
+def payee() -> UpiPayee:
+    """The payee configured by environment variable, or raise.
+
+    Raises rather than returning a sentinel because every caller that
+    wants this is about to show somebody where to send money, and there
+    is no safe way to continue without it.
+
+    This is only the environment half. `upi_settings.payee()` is what the
+    routes call: it prefers a payee the operator saved through the UI and
+    falls back to this.
+    """
+    return validate_payee(
+        env(VPA_ENV),
+        env(PAYEE_ENV),
+        hours=env(REVIEW_HOURS_ENV),
+        where=VPA_ENV,
+    )
 
 
 def available() -> bool:
@@ -221,7 +264,7 @@ def amount_major(amount_paise: int) -> str:
     return f"{rupees}.{paise:02d}"
 
 
-def payment_uri(amount_paise: int, reference: str, *, payee_info: UpiPayee | None = None) -> str:
+def payment_uri(amount_paise: int, reference: str, *, payee_info: UpiPayee) -> str:
     """The `upi://pay` URI: the QR's contents and the app-intent link.
 
     Every UPI app on the payer's phone understands this, which is what
@@ -229,8 +272,15 @@ def payment_uri(amount_paise: int, reference: str, *, payee_info: UpiPayee | Non
     in the URI so the payer cannot be asked to type it, and `tn` carries
     our reference so it lands in the bank narration when the app does not
     let them edit it.
+
+    `payee_info` is required and has no default. It used to fall back to
+    `payee()`, which reads the environment -- so once a payout address
+    could also come from the operator's saved settings, that default was
+    a way to encode one address into the QR while the page printed
+    another. A caller that has not decided which payee it means should
+    not be able to build a payment URI at all.
     """
-    info = payee_info or payee()
+    info = payee_info
     note = f"WhichCloud {reference}"
     return (
         "upi://pay"

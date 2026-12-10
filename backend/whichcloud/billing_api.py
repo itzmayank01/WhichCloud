@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from . import billing_store, entitlements, payments, plans
 from .auth import current_owner
 from .entitlements import PlanContext, plan_context
-from .payments import upi_manual
+from .payments import upi_manual, upi_settings
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -120,9 +120,9 @@ def list_plans() -> dict:
         # signature verifies. `/pricing` needs both facts to decide
         # whether a paid tier's button can do anything at all.
         "manual_upi": {
-            "available": upi_manual.available(),
+            "available": upi_settings.available(),
             "currency": "inr",
-            "review_hours": upi_manual.review_hours(),
+            "review_hours": upi_settings.review_hours(),
             "renews": False,
         },
     }
@@ -188,7 +188,7 @@ def _pending_payment_view(user_id: str) -> dict | None:
         "amount_minor": int(row.get("amount_minor") or 0),
         "currency": str(row.get("currency") or "inr"),
         "annual": bool(row.get("annual")),
-        "review_hours": upi_manual.review_hours(),
+        "review_hours": upi_settings.review_hours(),
         "decided_note": str(row.get("decided_note") or ""),
     }
 
@@ -441,7 +441,7 @@ def _upi_view(row: dict, *, payee: upi_manual.UpiPayee | None = None) -> dict:
         "updated_at": str(row.get("updated_at") or ""),
         "decided_note": str(row.get("decided_note") or ""),
         "period_days": upi_manual.period_days(annual),
-        "review_hours": upi_manual.review_hours(),
+        "review_hours": upi_settings.review_hours(),
         # Repeated in every response because it is the thing most likely
         # to be forgotten by whoever reads this payload next.
         "granted": False,
@@ -467,7 +467,7 @@ def start_upi_order(
     reason there is none in `CheckoutIn`.
     """
     try:
-        payee = upi_manual.payee()
+        payee = upi_settings.payee()
     except upi_manual.UpiUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
 
@@ -549,7 +549,7 @@ def read_upi_order(
     payee = None
     if str(row.get("status")) == upi_manual.AWAITING_PAYMENT:
         try:
-            payee = upi_manual.payee()
+            payee = upi_settings.payee()
         except upi_manual.UpiUnavailable:
             # The rail was switched off between creating this request and
             # opening it. The request is still real and still visible;
@@ -602,8 +602,8 @@ def upi_review_queue(owner: str = Depends(current_owner)) -> dict:
         "awaiting_review": sum(
             1 for r in rows if str(r.get("status")) == upi_manual.AWAITING_REVIEW
         ),
-        "payee_configured": upi_manual.available(),
-        "unavailable_reason": upi_manual.unavailable_reason(),
+        "payee_configured": upi_settings.available(),
+        "unavailable_reason": upi_settings.unavailable_reason(),
     }
 
 
@@ -679,3 +679,72 @@ def decide_upi_payment(
         "user_id": user_id,
         "period_end": period_end,
     }
+
+
+# ------------------------------------------------- the payout address
+#
+# Switching the UPI rail on used to require a hosting dashboard and a
+# redeploy, which is why it stayed off. These two routes let the operator
+# set their own payout address from their own settings page.
+#
+# Both are gated on `_require_operator`, the same gate as the review
+# queue, because this is where money goes: whoever can change this
+# address can redirect every future payment. The GET is gated too -- not
+# because the address is secret (every payer is shown it) but because the
+# rest of the payload is operator diagnostics.
+
+
+class UpiPayeeIn(BaseModel):
+    vpa: str = Field("", max_length=120, description="The operator's own UPI address")
+    payee_name: str = Field(
+        "",
+        max_length=80,
+        description="The name the payer's UPI app will show as the payee",
+    )
+    review_hours: int = Field(
+        upi_manual.DEFAULT_REVIEW_HOURS,
+        description="Hours to promise payers for a manual check",
+    )
+    clear: bool = Field(
+        False,
+        description="Forget the saved address and fall back to the environment",
+    )
+
+
+@router.get("/upi/settings")
+def get_upi_settings(owner: str = Depends(current_owner)) -> dict:
+    """How this deployment is configured to take UPI. Operator only."""
+    _require_operator(owner)
+    return {
+        **upi_settings.status(),
+        "vpa_env": upi_manual.VPA_ENV,
+        "payee_env": upi_manual.PAYEE_ENV,
+    }
+
+
+@router.post("/upi/settings")
+def set_upi_settings(
+    body: UpiPayeeIn,
+    owner: str = Depends(current_owner),
+) -> dict:
+    """Save or clear the payout address. Operator only.
+
+    A rejected address changes nothing: `upi_settings.save` validates
+    before it writes, and reads back after, so this either returns a
+    configuration that works or a 400 explaining what is wrong with the
+    one submitted.
+    """
+    _require_operator(owner)
+    if body.clear:
+        upi_settings.clear(set_by=owner)
+        return {**upi_settings.status(), "cleared": True}
+    try:
+        upi_settings.save(
+            vpa=body.vpa,
+            name=body.payee_name,
+            hours=body.review_hours,
+            set_by=owner,
+        )
+    except upi_manual.UpiUnavailable as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {**upi_settings.status(), "cleared": False}
