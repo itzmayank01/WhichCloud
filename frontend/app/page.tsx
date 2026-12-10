@@ -11,6 +11,7 @@ import { HeroPrompt } from "@/components/landing/HeroPrompt";
 import { HeroShowcaseSection } from "@/components/landing/HeroShowcaseSection";
 import { ShimmerBlock } from "@/components/ui/ShimmerBlock";
 import { JingleBells } from "@/components/seasonal/JingleBells";
+import { WinterScene } from "@/components/seasonal/WinterScene";
 import { AskBadge, ChartBadge } from "@/components/landing/Badges";
 import { Provenance } from "@/components/landing/Provenance";
 import {
@@ -513,6 +514,14 @@ export default function Home() {
           Takes one sentence. Needs no cloud account.
         </p>
       </section>
+
+      {/* A band of winter between the last call to action and the footer,
+          in season only -- the component checks the date and the reader's
+          switch itself and renders nothing the rest of the year. Here
+          rather than anywhere higher because it is openly a picture: it
+          gets its own strip, below the product, where it cannot be
+          mistaken for part of the interface. */}
+      <WinterScene />
 
       <Footer />
     </>

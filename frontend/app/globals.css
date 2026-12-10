@@ -322,6 +322,37 @@ body {
   }
 }
 
+/* The train crosses the winter band at the foot of the landing page.
+   Translate is in viewBox units because the <g> it drives lives inside
+   the SVG -- which is the whole reason the train stays on the rails at
+   every viewport width instead of needing a px value per breakpoint.
+
+   -340 parks it fully off the left edge (the whole train is 328 units
+   long) and 1640 carries it past the right. 44 seconds for the crossing:
+   fast enough to be a train, slow enough that it is never the thing
+   moving in the corner of your eye while you read. */
+@keyframes wc-train {
+  from {
+    transform: translateX(-340px);
+  }
+
+  to {
+    transform: translateX(1640px);
+  }
+}
+
+.wc-train {
+  animation: wc-train 44s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Parked at the left rather than removed: a station, not a deletion. */
+  .wc-train {
+    animation: none;
+    transform: translateX(40px);
+  }
+}
+
 @keyframes sleigh-bob {
   0%,
   100% {

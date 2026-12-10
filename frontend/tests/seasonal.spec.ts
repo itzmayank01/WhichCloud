@@ -30,6 +30,7 @@ const SNOW = '[data-testid="snowfall"]';
 const SANTA = '[data-testid="santa"]';
 const JINGLE = '[data-testid="jingle-toggle"]';
 const JINGLE_START = '[data-testid="jingle-start"]';
+const SCENE = '[data-testid="winter-scene"]';
 
 async function visitAt(
   page: import("@playwright/test").Page,
@@ -53,6 +54,83 @@ async function visitAt(
  * Chrome, and an earlier version of this check passed against a page that
  * was in fact silent.
  */
+test.describe("the winter band", () => {
+  test("a train crosses a snowbound mountain line at the foot of the page", async ({
+    page,
+  }) => {
+    await visitAt(page, DURING);
+    const scene = page.locator(SCENE);
+    await expect(scene).toBeAttached({ timeout: 15_000 });
+
+    /* The train is a <g> inside the same SVG rather than an element
+       layered on top, which is what keeps it on the rails at every
+       width. If it ever stops animating, the band becomes a static
+       picture and nobody notices for a season. */
+    const train = scene.locator(".wc-train");
+    await expect(train).toBeAttached();
+    await expect(train).toHaveCSS("animation-name", "wc-train");
+
+    // Decoration: never clickable, never announced.
+    await expect(scene).toHaveCSS("pointer-events", "none");
+    await expect(scene).toHaveAttribute("aria-hidden", "true");
+  });
+
+  test("the train stays on the rails, not beside them", async ({ page }) => {
+    await visitAt(page, DURING);
+    await expect(page.locator(SCENE)).toBeAttached({ timeout: 15_000 });
+    const offset = await page.locator(SCENE).evaluate((el) => {
+      const svg = el.querySelector("svg") as SVGSVGElement;
+      const rail = svg.querySelector("line") as SVGLineElement;
+      const train = svg.querySelector(".wc-train") as SVGGElement;
+      // Both in screen pixels, so this compares what a reader sees
+      // rather than what the markup claims.
+      return Math.round(
+        train.getBoundingClientRect().bottom - rail.getBoundingClientRect().bottom,
+      );
+    });
+    // Wheels on the rail, give or take the rail's own thickness.
+    expect(Math.abs(offset)).toBeLessThan(10);
+  });
+
+  test("the band never widens the page", async ({ page }) => {
+    /* The train parks outside the viewBox between runs. If the wrapper
+       ever stops clipping, that becomes a horizontal scrollbar across
+       the whole landing page -- a far worse bug than no train. */
+    await visitAt(page, DURING);
+    await expect(page.locator(SCENE)).toBeAttached({ timeout: 15_000 });
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(250);
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(overflow, `overflow at ${width}px`).toBeLessThanOrEqual(4);
+    }
+  });
+
+  test("it is the landing page only, and only in season", async ({ page }) => {
+    await visitAt(page, DURING, "/pricing");
+    await page.waitForTimeout(400);
+    await expect(page.locator(SCENE)).toHaveCount(0);
+
+    await visitAt(page, AFTER);
+    await page.waitForTimeout(400);
+    await expect(page.locator(SCENE)).toHaveCount(0);
+  });
+
+  test("turning the decorations off takes the band with it", async ({
+    page,
+  }) => {
+    await visitAt(page, DURING);
+    await expect(page.locator(SCENE)).toBeAttached({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Turn off decorations/i }).click();
+    await expect(page.locator(SCENE)).toHaveCount(0);
+    await expect(page.locator(SNOW)).toHaveCount(0);
+  });
+});
+
 test.describe("the jingle", () => {
   test("plays on the landing page after a click, and offers a way to stop", async ({
     page,
@@ -345,8 +423,10 @@ test("seasonal code is deleted once the season is well past", () => {
       "",
       "then remove the <SeasonalDecor /> line and its import from",
       "frontend/app/layout.tsx, the <JingleBells /> line and its import",
-      "from frontend/app/page.tsx, and the 'Seasonal' @keyframes block",
-      "(sleigh, sleigh-bob) from frontend/app/globals.css.",
+      "and the <WinterScene /> line from frontend/app/page.tsx, plus",
+      "their imports, and the 'Seasonal' @keyframes block (sleigh,",
+      "sleigh-bob, wc-train and the .wc-train rule) from",
+      "frontend/app/globals.css.",
       "",
       "To run it again next year, move SEASON_START/SEASON_END forward",
       "instead.",
