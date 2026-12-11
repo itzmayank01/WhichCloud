@@ -1,4 +1,5 @@
 import { auth, currentUser } from "@clerk/nextjs/server";
+import { UpgradeBanner } from "@/components/billing/UpgradeBanner";
 import { WorkspaceView } from "@/components/workspace/WorkspaceView";
 
 /* Behind sign-in, unlike the rest of the site. A description here is sent to
@@ -50,11 +51,22 @@ export default async function DashboardPage({
      left for the reader to send, which is what a shared link should do. */
   const runOnArrival = params.run === "1" && handed !== "";
 
+  /* Only a known paid plan id: this string is rendered, so it is checked
+     against the list rather than trusted from the URL. */
+  const upgraded =
+    typeof params.upgraded === "string" &&
+    ["pro", "team"].includes(params.upgraded)
+      ? params.upgraded
+      : "";
+
   return (
-    <WorkspaceView
-      name={name}
-      initialDescription={handed}
-      autoRun={runOnArrival}
-    />
+    <>
+      {upgraded && <UpgradeBanner plan={upgraded} />}
+      <WorkspaceView
+        name={name}
+        initialDescription={handed}
+        autoRun={runOnArrival}
+      />
+    </>
   );
 }

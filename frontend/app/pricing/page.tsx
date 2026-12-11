@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "@iconify/react";
 import { useAuth } from "@clerk/nextjs";
-import { ApiError, api, formatMinor, money } from "@/lib/api";
+import { api, formatMinor, money } from "@/lib/api";
 import type { BillingCatalog, BillingMe } from "@/lib/api";
 import { TerraformLogo } from "@/components/Logo";
 
@@ -254,8 +254,6 @@ export default function PricingPage() {
    *  deployment cannot charge in would send someone to a 503. */
   const [currency, setCurrency] = useState<"usd" | "inr">("usd");
   const [catalog, setCatalog] = useState<BillingCatalog | null>(null);
-  const [busyPlan, setBusyPlan] = useState<string | null>(null);
-  const [checkoutError, setCheckoutError] = useState<string>("");
   /** What the signed-in reader is already on. Without this the page sold
    *  a Pro subscriber "Upgrade to Pro" as though they had never bought
    *  it, and offered no way back to the plan they are paying for. */
@@ -337,47 +335,6 @@ export default function PricingPage() {
       return formatMinor((annual ? fallbackAnnual : fallbackMonthly) * 100, "usd");
     },
     [catalog, currency, annual],
-  );
-
-  const startCheckout = useCallback(
-    async (planId: string) => {
-      setCheckoutError("");
-      if (!isSignedIn) {
-        router.push(`/sign-in?redirect_url=/pricing`);
-        return;
-      }
-      setBusyPlan(planId);
-      try {
-        const token = await getToken();
-        if (!token) throw new Error("Your session expired. Please sign in again.");
-        if (gatewayCharges) {
-          const session = await api.billingCheckout(
-            { plan_id: planId, currency, annual },
-            token,
-          );
-          // Hand off to the gateway's own hosted page. Nothing is unlocked
-          // here: the plan is granted by the signed webhook, which is why
-          // `session.granted` is always false.
-          window.location.assign(session.url);
-          return;
-        }
-        // No gateway, but a UPI payee is configured: open the transfer
-        // page, which shows a QR and takes the transaction id. Also
-        // grants nothing by itself -- an operator confirms it.
-        const order = await api.billingUpiOrder({ plan_id: planId, annual }, token);
-        router.push(`/checkout/upi/${order.reference}`);
-      } catch (err) {
-        setCheckoutError(
-          err instanceof ApiError
-            ? err.message
-            : err instanceof Error
-              ? err.message
-              : "Could not start checkout.",
-        );
-        setBusyPlan(null);
-      }
-    },
-    [annual, currency, gatewayCharges, getToken, isSignedIn, router],
   );
 
   // ROI Calculator state
@@ -502,14 +459,6 @@ export default function PricingPage() {
               </p>
             )}
 
-          {checkoutError && (
-            <p
-              role="alert"
-              className="mx-auto mt-5 max-w-lg rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-[13px] text-red-400"
-            >
-              {checkoutError}
-            </p>
-          )}
         </div>
       </section>
 
@@ -648,25 +597,22 @@ export default function PricingPage() {
                   ) : selfServe ? (
                     <button
                       type="button"
-                      onClick={() => startCheckout(plan.id)}
-                      disabled={busyPlan !== null || !canCharge}
-                      className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-55 ${
+                      onClick={() =>
+                        router.push(
+                          `/checkout?plan=${plan.id}&cycle=${annual ? "annual" : "monthly"}&currency=${currency}`,
+                        )
+                      }
+                                            className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-55 ${
                         plan.popular
                           ? "bg-accent text-canvas shadow-md hover:opacity-95 active:scale-[.98]"
                           : "border border-line bg-surface text-ink hover:bg-sunk active:scale-[.98]"
                       }`}
                     >
-                      {busyPlan === plan.id
-                        ? upiCharges && !gatewayCharges
-                          ? "Opening payment\u2026"
-                          : "Opening checkout\u2026"
-                        : !canCharge
-                          ? "Checkout unavailable"
-                          : !isSignedIn
-                            ? `Sign in to ${plan.ctaText.toLowerCase()}`
-                            : upiCharges && !gatewayCharges
-                              ? `Pay by UPI \u00b7 ${price}`
-                              : plan.ctaText}
+                      {!isSignedIn
+                        ? `Sign in to ${plan.ctaText.toLowerCase()}`
+                        : upiCharges && !gatewayCharges
+                          ? `Pay by UPI \u00b7 ${price}`
+                          : plan.ctaText}
                     </button>
                   ) : (
                     <Link
