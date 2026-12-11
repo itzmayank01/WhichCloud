@@ -1832,6 +1832,25 @@ export function money(value: number, decimals = 2): string {
   })}`;
 }
 
+/**
+ * A line's share of a bill, as a label.
+ *
+ * Rounding on its own turns every share under half a percent into "0%", and
+ * "$2.55  0%" reads as "this one is free" next to a figure that plainly is
+ * not. Below the rounding floor the honest label is "<1%". A line that
+ * really costs nothing keeps "0%", because there it is true.
+ *
+ * Takes the fraction rather than the two figures: callers hold shares that
+ * were computed against a particular total upstream, and re-deriving one
+ * here from whichever total is in scope is how a percentage ends up being
+ * of the wrong thing.
+ */
+export function sharePct(fraction: number): string {
+  if (!Number.isFinite(fraction) || fraction <= 0) return "0%";
+  const pct = fraction * 100;
+  return pct < 0.5 ? "<1%" : `${Math.round(pct)}%`;
+}
+
 /** "14 Aug 16:44" — short enough for a pill, precise enough to be checkable. */
 export function freshness(iso: string): string {
   return new Date(iso).toLocaleString("en-GB", {

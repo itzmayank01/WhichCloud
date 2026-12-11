@@ -1,7 +1,7 @@
 "use client";
 
 import type { Node as ApiNode } from "@/lib/api";
-import { money } from "@/lib/api";
+import { money, sharePct } from "@/lib/api";
 import { serviceName } from "@/lib/services";
 import { roleFor } from "@/lib/serviceMeta";
 
@@ -138,7 +138,7 @@ export function HoverBoard({
             </div>
             {node.priced && total > 0 && (
               <div className="tnum mt-1 font-mono text-[13px] text-ink-2 font-medium">
-                {Math.round(node.share * 100)}% of {money(total, 0)}
+                {sharePct(node.share)} of {money(total, 0)}
               </div>
             )}
           </div>

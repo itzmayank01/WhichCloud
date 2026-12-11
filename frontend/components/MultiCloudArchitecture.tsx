@@ -287,7 +287,14 @@ export function MultiCloudArchitecture({
                  selected card. Two accents on one card -- green for cheapest,
                  blue for selected -- read as two different claims about the
                  same thing, so on this card selection is green as well. */
-              className={`group relative overflow-hidden rounded-xl border bg-surface text-left transition-all duration-150 ${
+              /* A column, so the rows line up across the three cards. A
+                 button centres its content box when something stretches it
+                 taller, so one card growing -- a like-for-like block only
+                 some providers get, a footer that took a second line -- slid
+                 the other two totals down by half the difference. Measured
+                 before: 386px, 386px, 377px for three figures meant to be
+                 read on one line. */
+              className={`group relative flex flex-col overflow-hidden rounded-xl border bg-surface text-left transition-all duration-150 ${
                 wins
                   ? on
                     ? "border-save shadow-[0_4px_16px_-6px_rgba(11,122,69,.32)]"
@@ -430,8 +437,15 @@ export function MultiCloudArchitecture({
                 )}
               </div>
 
+              {/* Two rows, always. The one-row version only ever fitted at
+                  xl: a card is ~317px wide at lg and the label beside the
+                  region line wants ~331px, so it broke mid-phrase ("20 /
+                  services"). Selecting a card made it worse -- "Showing
+                  architecture" is 13px wider than "View architecture", which
+                  was enough to wrap the card you had just clicked. Stacked,
+                  nothing reflows, whatever a region is called. */}
               <div
-                className={`flex items-center justify-between border-t px-5 py-2.5 text-[12.5px] font-medium transition-colors ${
+                className={`mt-auto border-t px-5 py-2.5 transition-colors ${
                   on
                     ? wins
                       ? "border-save/25 text-save"
@@ -441,12 +455,14 @@ export function MultiCloudArchitecture({
                       : "border-line text-ink-3 group-hover:text-ink-2"
                 }`}
               >
-                <span>{on ? "Showing architecture" : "View architecture"}</span>
-                <span className="tnum font-mono text-[11.5px]">
+                <div className="text-[12.5px] font-medium">
+                  {on ? "Showing architecture" : "View architecture"}
+                </div>
+                <div className="tnum mt-0.5 font-mono text-[11.5px]">
                   {o.region}
                   {REGION_CITY[o.region] ? ` · ${REGION_CITY[o.region]}` : ""} ·{" "}
                   {o.items.length} services
-                </span>
+                </div>
               </div>
             </button>
           );

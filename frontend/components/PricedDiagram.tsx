@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import { ServiceIcon } from "@/components/ServiceIcon";
-import { money, type Node as ApiNode, type Option } from "@/lib/api";
+import { money, sharePct, type Node as ApiNode, type Option } from "@/lib/api";
 import { serviceName } from "@/lib/services";
 import { HoverBoard } from "@/components/HoverBoard";
 
@@ -318,7 +318,7 @@ export function PricedDiagram({
                     {money(n.monthly_usd)}
                   </span>
                   <span className="tnum font-mono text-[12px] text-ink-3">
-                    {total > 0 ? Math.round((n.monthly_usd / total) * 100) : 0}%
+                    {sharePct(total > 0 ? n.monthly_usd / total : 0)}
                   </span>
                 </div>
               ) : (
@@ -372,7 +372,7 @@ export function PricedDiagram({
                       <span className="mt-0.5 flex items-baseline gap-1">
                         <span className="tnum font-mono text-[13px] font-semibold text-ink">{money(n.monthly_usd)}</span>
                         <span className="tnum font-mono text-[11px] text-ink-3">
-                          {total > 0 ? Math.round((n.monthly_usd / total) * 100) : 0}%
+                          {sharePct(total > 0 ? n.monthly_usd / total : 0)}
                         </span>
                       </span>
                     ) : (

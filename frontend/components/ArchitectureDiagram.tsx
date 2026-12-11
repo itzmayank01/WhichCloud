@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { Node as ApiNode, Topology } from "@/lib/api";
-import { money } from "@/lib/api";
+import { money, sharePct } from "@/lib/api";
 import { serviceName } from "@/lib/services";
 import { HoverBoard } from "@/components/HoverBoard";
 
@@ -171,9 +171,12 @@ function Tile({
               <span className="tnum font-mono text-[15px] font-medium">
                 {money(node.monthly_usd)}
               </span>
-              {node.share > 0.01 && (
+              {/* A share under a percent used to be dropped rather than
+                  rounded to a zero that would have been a lie. "<1%" is
+                  shorter than the gap it leaves and says the true thing. */}
+              {node.share > 0 && (
                 <span className="tnum font-mono text-[13px] text-ink-3 font-medium">
-                  {Math.round(node.share * 100)}%
+                  {sharePct(node.share)}
                 </span>
               )}
             </>
