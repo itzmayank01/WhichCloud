@@ -1851,14 +1851,26 @@ export function sharePct(fraction: number): string {
   return pct < 0.5 ? "<1%" : `${Math.round(pct)}%`;
 }
 
-/** "14 Aug 16:44" — short enough for a pill, precise enough to be checkable. */
+/**
+ * "6 Dec 2026, 08:58 UTC" — short enough for a pill, precise enough to be
+ * checked against the provider's own page.
+ *
+ * Fixed in UTC, for two reasons. It was rendering in the viewer's timezone
+ * inside a label that said UTC, so an 08:58 fetch read as "14:28 UTC" in
+ * India. And the pages that show it render on the server, where the zone is
+ * not the viewer's: the same timestamp produced two different strings and
+ * the client quietly replaced the one that had been sent.
+ */
 export function freshness(iso: string): string {
-  return new Date(iso).toLocaleString("en-GB", {
+  const when = new Date(iso).toLocaleString("en-GB", {
     day: "numeric",
     month: "short",
+    year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "UTC",
   });
+  return `${when} UTC`;
 }
 
 /**

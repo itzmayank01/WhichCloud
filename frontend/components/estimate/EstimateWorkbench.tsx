@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@clerk/nextjs";
 import { PricedDiagram } from "@/components/PricedDiagram";
-import { API_BASE, ApiError, money, postJson, type ArchetypeChoice, type Option, type Recommendation, type UpgradePrompt } from "@/lib/api";
+import { API_BASE, ApiError, money, postJson, sharePct, type ArchetypeChoice, type Option, type Recommendation, type UpgradePrompt } from "@/lib/api";
 import { AllowanceNotice } from "@/components/ui/AllowanceNotice";
 
 /**
@@ -572,12 +572,31 @@ export function EstimateWorkbench() {
           <div className="grid gap-5 lg:grid-cols-2">
             <div className="rounded-xl border border-line bg-surface p-5">
               <h3 className="text-[16px] font-semibold">Cost breakdown</h3>
+              {/* Dearest first, with each line's share of the bill. The
+                  table used to print the engine's own order, which is the
+                  order it builds a stack in, not the order anyone reads a
+                  bill in: the $96 database sat second and the $0.00 TLS
+                  certificate got the same weight as the $28 NAT gateway.
+                  The workspace cost sheet has always sorted this way. */}
               <table className="mt-4 w-full">
                 <tbody className="font-mono text-[14px]">
-                  {option.items.map((i) => (
+                  {[...option.items]
+                    .sort(
+                      (a, b) =>
+                        b.monthly_usd - a.monthly_usd ||
+                        a.label.localeCompare(b.label),
+                    )
+                    .map((i) => (
                     <tr key={i.label} className="border-b border-line last:border-0">
                       <td className="py-2.5 pr-3 font-medium">{i.label}</td>
                       <td className="py-2.5 pr-3 text-ink-3">{i.sku}</td>
+                      <td className="tnum py-2.5 pr-3 text-right text-[12.5px] text-ink-3">
+                        {sharePct(
+                          option.monthly_usd > 0
+                            ? i.monthly_usd / option.monthly_usd
+                            : 0,
+                        )}
+                      </td>
                       <td className="tnum py-2.5 text-right font-medium">
                         {money(i.monthly_usd)}
                       </td>
@@ -586,7 +605,7 @@ export function EstimateWorkbench() {
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-line-strong">
-                    <td className="pt-3 text-[15px] font-semibold" colSpan={2}>
+                    <td className="pt-3 text-[15px] font-semibold" colSpan={3}>
                       Total
                     </td>
                     <td className="tnum pt-3 text-right font-mono text-[17px] font-semibold">

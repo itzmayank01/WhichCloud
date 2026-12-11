@@ -15,9 +15,12 @@ export default function EstimatePage() {
         Price your app
       </h1>
       <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-ink-2">
+        {/* The three names are the engine's own labels. This used to promise
+            "cheapest, balanced, most reliable" -- one name the product does
+            not use, for a tier that is in fact the dearest of the three. */}
         Describe it in a sentence, or set the details yourself. You get three
-        architectures (cheapest, balanced, most reliable), priced against live
-        provider rates.
+        architectures — cheapest, most reliable, most optimized — priced
+        against live provider rates.
       </p>
 
       {/* The workbench reads ?describe= so the hero can hand it a sentence.

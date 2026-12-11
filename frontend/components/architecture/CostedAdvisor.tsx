@@ -374,7 +374,16 @@ export function CostedAdvisor() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.items.map((item) => (
+                  {/* Dearest first: the engine returns the order it built
+                      the stack in, which is not the order a bill is read
+                      in. Same rule as the workspace cost sheet. */}
+                  {[...shown.items]
+                    .sort(
+                      (a, b) =>
+                        b.monthly_usd - a.monthly_usd ||
+                        a.label.localeCompare(b.label),
+                    )
+                    .map((item) => (
                     <tr key={item.label} className="border-b border-line last:border-0">
                       <td className="py-2.5 text-[14px] text-ink-2">{item.label}</td>
                       <td className="py-2.5 font-mono text-[12.5px] text-ink-3">
