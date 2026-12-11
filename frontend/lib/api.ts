@@ -696,6 +696,16 @@ export interface BillingCatalog {
     review_hours: number;
     renews: boolean;
   };
+  /** Where to write to about plans, set by the operator. EMPTY IS NORMAL
+   *  and must render as no address at all.
+   *
+   *  There is no default and no placeholder on purpose. This page shipped
+   *  with `sales@whichcloud.com` hard-coded as the Enterprise tier's only
+   *  call to action — a registered domain with live mail servers that
+   *  belongs to somebody else, so those enquiries were delivered and read
+   *  by a stranger. An invented address that happens to resolve is worse
+   *  than none: none is visible, this was silent. */
+  contact_email: string;
 }
 
 /** One UPI payment request. `granted` is always false -- see below. */
@@ -1242,6 +1252,24 @@ export const api = {
   /** The operator's review queue. 403 for everyone else. */
   billingUpiReview: (token: string) =>
     get<UpiReviewQueue>("/billing/upi/review", 0, token),
+
+  /** The published contact address, as the operator set it. */
+  billingSiteSettings: (token: string) =>
+    get<{ contact_email: string; set_by: string; updated_at: string }>(
+      "/billing/site",
+      0,
+      token,
+    ),
+
+  /** Set or clear the published contact address. Operator only. */
+  billingSaveSiteSettings: (
+    body: { contact_email: string; clear?: boolean },
+    token: string,
+  ) => postJson<{ contact_email: string; cleared: boolean }>(
+    "/billing/site",
+    body,
+    { token },
+  ),
 
   /** How UPI is configured here. Operator only. */
   billingUpiSettings: (token: string) =>

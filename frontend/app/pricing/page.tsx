@@ -47,6 +47,11 @@ interface PlanTier {
   notIncluded?: string[];
 }
 
+/** Stands in for "whatever contact address this deployment has set".
+ *  A marker rather than an address, because the plan table is a module
+ *  constant and the address is server configuration that may not exist. */
+const CONTACT_CTA = "@contact";
+
 const PLANS: PlanTier[] = [
   {
     id: "free",
@@ -146,7 +151,11 @@ const PLANS: PlanTier[] = [
     monthlyPrice: 499,
     annualPricePerMonth: 415,
     ctaText: "Contact Cloud Architect",
-    ctaHref: "mailto:sales@whichcloud.com?subject=WhichCloud%20Enterprise%20Inquiry",
+    /* Resolved at render against the operator's configured contact
+       address. It was a hard-coded `sales@whichcloud.com` -- a domain
+       with live mail servers that belongs to somebody else, so this
+       tier's only conversion path delivered enquiries to a stranger. */
+    ctaHref: CONTACT_CTA,
     features: [
       { name: "Unlimited cloud accounts, AWS Organizations & multi-cloud fleets", highlight: true },
       { name: "Dedicated VPC peering / self-hosted private backend option" },
@@ -240,7 +249,11 @@ const FAQS = [
   },
   {
     q: "Do you offer discounts for open source projects or startups?",
-    a: "Yes! If you are an early-stage bootstrapped founder, non-profit, or open source maintainer, reach out to us at support@whichcloud.com and we will set you up with extended Pro access.",
+    a: "Yes. If you are an early-stage bootstrapped founder, non-profit, or open source maintainer, get in touch and we will set you up with extended Pro access.",
+    /* The address is appended at render when one is configured, rather
+       than written here. An address in this string is one nobody checks
+       against reality. */
+    contact: true,
   },
 ];
 
@@ -312,6 +325,16 @@ export default function PricingPage() {
     catalog?.manual_upi?.available && currency === "inr",
   );
   const canCharge = gatewayCharges || upiCharges;
+
+  /** The operator's published contact address, or empty. Empty is normal
+   *  and every use below must degrade to showing nothing rather than to
+   *  an invented address. */
+  const contactEmail = catalog?.contact_email ?? "";
+  const contactHref = contactEmail
+    ? `mailto:${contactEmail}?subject=${encodeURIComponent(
+        "WhichCloud Enterprise enquiry",
+      )}`
+    : "";
   const showCurrencyToggle = (catalog?.currencies ?? []).length > 1;
 
   /** Price for a plan in the chosen currency, from the backend catalog.
@@ -436,11 +459,17 @@ export default function PricingPage() {
           {catalog && catalog.currencies.length === 0 &&
             !catalog.manual_upi?.available && (
             <p className="mx-auto mt-6 max-w-lg rounded-lg border border-line bg-surface px-4 py-2.5 text-[13px] text-ink-2">
-              Online checkout is not enabled on this deployment yet. Email{" "}
-              <a className="text-accent underline" href="mailto:sales@whichcloud.com">
-                sales@whichcloud.com
-              </a>{" "}
-              to set a plan up.
+              Online checkout is not enabled on this deployment yet.
+              {contactEmail ? (
+                <>
+                  {" "}
+                  Email{" "}
+                  <a className="text-accent underline" href={`mailto:${contactEmail}`}>
+                    {contactEmail}
+                  </a>{" "}
+                  to set a plan up.
+                </>
+              ) : null}
             </p>
           )}
 
@@ -615,16 +644,31 @@ export default function PricingPage() {
                           : plan.ctaText}
                     </button>
                   ) : (
-                    <Link
-                      href={plan.ctaHref}
-                      className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 ${
-                        plan.popular
-                          ? "bg-accent text-canvas shadow-md hover:opacity-95 active:scale-[.98]"
-                          : "border border-line bg-surface text-ink hover:bg-sunk active:scale-[.98]"
-                      }`}
-                    >
-                      {plan.ctaText}
-                    </Link>
+                    (() => {
+                      /* A contact tier with nowhere to write to must not
+                         render a link. It used to render one regardless,
+                         pointed at a mailbox this project does not own. */
+                      const needsContact = plan.ctaHref === CONTACT_CTA;
+                      if (needsContact && !contactHref) {
+                        return (
+                          <p className="block w-full rounded-xl border border-line bg-sunk py-3 text-center text-[14px] font-medium text-ink-3">
+                            No contact address set up yet
+                          </p>
+                        );
+                      }
+                      return (
+                        <Link
+                          href={needsContact ? contactHref : plan.ctaHref}
+                          className={`block w-full rounded-xl py-3 text-center text-[15px] font-semibold transition-all duration-150 ${
+                            plan.popular
+                              ? "bg-accent text-canvas shadow-md hover:opacity-95 active:scale-[.98]"
+                              : "border border-line bg-surface text-ink hover:bg-sunk active:scale-[.98]"
+                          }`}
+                        >
+                          {plan.ctaText}
+                        </Link>
+                      );
+                    })()
                   )}
                   <p className="mt-2 text-center text-[11.5px] text-ink-3">
                     {current
@@ -899,7 +943,20 @@ export default function PricingPage() {
             {FAQS.map((faq, idx) => (
               <div key={idx} className="rounded-xl border border-line bg-surface p-6 shadow-sm">
                 <h3 className="text-[17px] font-semibold text-ink">{faq.q}</h3>
-                <p className="mt-2.5 text-[15px] leading-relaxed text-ink-2">{faq.a}</p>
+                <p className="mt-2.5 text-[15px] leading-relaxed text-ink-2">
+                  {faq.a}
+                  {"contact" in faq && faq.contact && contactEmail ? (
+                    <>
+                      {" "}
+                      <a
+                        className="text-accent underline"
+                        href={`mailto:${contactEmail}`}
+                      >
+                        {contactEmail}
+                      </a>
+                    </>
+                  ) : null}
+                </p>
               </div>
             ))}
           </div>

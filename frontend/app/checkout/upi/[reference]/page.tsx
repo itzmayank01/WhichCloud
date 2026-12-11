@@ -84,6 +84,25 @@ export default function UpiCheckoutPage() {
   const [payerRef, setPayerRef] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
+  /** The operator's published contact address, or empty. Only needed on
+   *  the dead-end branch below, but fetched up front because that branch
+   *  is where someone is already stuck and should not wait. */
+  const [contactEmail, setContactEmail] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    void api
+      .billingPlans()
+      .then((c) => {
+        if (live) setContactEmail(c.contact_email ?? "");
+      })
+      // No address is the correct fallback: this page used to print
+      // `sales@whichcloud.com`, a mailbox belonging to somebody else.
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -285,11 +304,23 @@ export default function UpiCheckoutPage() {
           <p className="font-medium text-ink">There is nowhere to send this right now.</p>
           <p className="mt-1.5 text-ink-3">
             UPI payment was switched off after this request was created, so the
-            payee details cannot be shown. Nothing has been charged. Email{" "}
-            <a className="text-accent underline" href="mailto:sales@whichcloud.com">
-              sales@whichcloud.com
-            </a>{" "}
-            quoting <span className="font-mono">{order.reference}</span>.
+            payee details cannot be shown. Nothing has been charged.
+            {contactEmail ? (
+              <>
+                {" "}
+                Email{" "}
+                <a className="text-accent underline" href={`mailto:${contactEmail}`}>
+                  {contactEmail}
+                </a>{" "}
+                quoting <span className="font-mono">{order.reference}</span>.
+              </>
+            ) : (
+              <>
+                {" "}
+                Quote <span className="font-mono">{order.reference}</span> if you
+                get in touch.
+              </>
+            )}
           </p>
         </div>
       ) : (

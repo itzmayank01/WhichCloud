@@ -33,6 +33,7 @@ from . import billing_store, entitlements, payments, plans
 from .auth import current_owner
 from .entitlements import PlanContext, plan_context
 from .payments import upi_manual, upi_settings
+from . import site_settings
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -125,6 +126,13 @@ def list_plans() -> dict:
             "review_hours": upi_settings.review_hours(),
             "renews": False,
         },
+        # Public on purpose: it is a business contact address, and the
+        # pricing page is where it is needed. Empty is normal and means
+        # the page must show no address rather than invent one -- the
+        # pricing page used to carry `sales@whichcloud.com`, a domain
+        # belonging to somebody else, which quietly delivered Enterprise
+        # enquiries to a stranger.
+        "contact_email": site_settings.contact_email(),
     }
 
 
@@ -748,3 +756,48 @@ def set_upi_settings(
     except upi_manual.UpiUnavailable as exc:
         raise HTTPException(400, str(exc)) from exc
     return {**upi_settings.status(), "cleared": False}
+
+
+
+# -------------------------------------------------- the public contact
+#
+# Operator-set for the same reason the payout address is: it belongs to
+# whoever runs this deployment, not to the environment it runs in. The
+# GET is operator-gated because it carries diagnostics; the address
+# itself is published to everybody through `/billing/plans`, which is
+# the point of it.
+
+
+class ContactIn(BaseModel):
+    contact_email: str = Field("", max_length=160)
+    clear: bool = Field(False, description="Show no contact address at all")
+
+
+@router.get("/site")
+def get_site_settings(owner: str = Depends(current_owner)) -> dict:
+    """Public-facing site details this operator can change."""
+    _require_operator(owner)
+    meta = {}
+    try:
+        meta = billing_store.setting_meta(site_settings.KEY_CONTACT)
+    except Exception:
+        meta = {}
+    return {
+        "contact_email": site_settings.contact_email(),
+        "set_by": str(meta.get("set_by", "") or ""),
+        "updated_at": str(meta.get("updated_at", "") or ""),
+    }
+
+
+@router.post("/site")
+def set_site_settings(body: ContactIn, owner: str = Depends(current_owner)) -> dict:
+    """Set or clear the published contact address. Operator only."""
+    _require_operator(owner)
+    if body.clear:
+        site_settings.clear_contact_email(set_by=owner)
+        return {"contact_email": "", "cleared": True}
+    try:
+        saved = site_settings.save_contact_email(body.contact_email, set_by=owner)
+    except site_settings.InvalidContact as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"contact_email": saved, "cleared": False}

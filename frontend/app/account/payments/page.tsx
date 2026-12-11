@@ -22,6 +22,7 @@ import { useAuth, useUser } from "@clerk/nextjs";
 import { ApiError, api, formatMinor } from "@/lib/api";
 import type { UpiOrder, UpiReviewQueue } from "@/lib/api";
 import PayoutSettings from "./PayoutSettings";
+import ContactSettings from "./ContactSettings";
 import OperatorBootstrap from "./OperatorBootstrap";
 
 function ago(iso: string): string {
@@ -183,6 +184,7 @@ export default function PaymentReviewPage() {
           only person who can fix it and already standing in front of
           the setting, so it is the setting itself now. */}
       <PayoutSettings getToken={getToken} onChange={load} />
+      <ContactSettings getToken={getToken} />
 
       {queue && awaiting.length === 0 && (
         <p className="mt-8 rounded-2xl border border-line bg-surface px-5 py-8 text-center text-[14px] text-ink-3">
