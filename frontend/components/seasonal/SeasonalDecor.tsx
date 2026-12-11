@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { festiveGreeting, SEASON_START } from "@/lib/season";
 import { Snowfall } from "./Snowfall";
 import {
   DECOR_KEY,
@@ -33,6 +34,8 @@ import {
  */
 
 const STORAGE_KEY = DECOR_KEY;
+/** Keyed to the season, so a dismissal does not outlive the decoration. */
+const GREETED_KEY = `${STORAGE_KEY}:greeted:${SEASON_START}`;
 
 export function SeasonalDecor() {
   /* The date, the switch and "not on the server" now live in one hook,
@@ -41,12 +44,19 @@ export function SeasonalDecor() {
      left the others running until a reload. */
   const enabled = useSeasonalDecor();
   const [greetingOpen, setGreetingOpen] = useState(false);
+  /* Read on the client only, like everything else here: the wording depends
+     on the date and the date comes from the reader's clock. */
+  const [greeting, setGreeting] = useState("");
 
   useEffect(() => {
+    setGreeting(festiveGreeting());
     try {
-      /* The greeting is shown once per browser. Re-announcing the new year
-         on every page view is nagging, not cheer. */
-      if (window.sessionStorage.getItem(STORAGE_KEY + ":greeted") !== "1") {
+      /* Once per browser per season. This said "once per browser" and used
+         sessionStorage, which is once per TAB: saying Thanks dismissed it
+         until the next tab, and a panel that covers the bottom-right corner
+         of every page came back all day. The season is in the key so next
+         December greets again rather than staying silent forever. */
+      if (window.localStorage.getItem(GREETED_KEY) !== "1") {
         setGreetingOpen(true);
       }
     } catch {
@@ -63,7 +73,7 @@ export function SeasonalDecor() {
   function dismissGreeting() {
     setGreetingOpen(false);
     try {
-      window.sessionStorage.setItem(STORAGE_KEY + ":greeted", "1");
+      window.localStorage.setItem(GREETED_KEY, "1");
     } catch {
       /* ignored */
     }
@@ -104,7 +114,7 @@ export function SeasonalDecor() {
           className="fixed bottom-4 right-4 z-40 max-w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-accent-line bg-surface px-4 py-3 shadow-lg motion-safe:animate-[fadeIn_240ms_ease-out]"
         >
           <p className="text-[13px] font-semibold text-ink">
-            <span aria-hidden="true">🍬</span> Happy New Year from WhichCloud
+            <span aria-hidden="true">🍬</span> {greeting}
           </p>
           <p className="mt-1 text-[12px] leading-relaxed text-ink-2">
             Here&apos;s to a year of smaller bills. The prices underneath are

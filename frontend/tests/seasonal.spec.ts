@@ -5,6 +5,8 @@ import {
   REMOVAL_GRACE_DAYS,
   isFestiveSeason,
   isOverdueForRemoval,
+  festiveGreeting,
+  NEW_YEAR_FROM,
 } from "@/lib/season";
 
 /**
@@ -310,6 +312,25 @@ test.describe("during the season", () => {
     await expect(page.getByTestId("festive-greeting")).toHaveCount(0);
   });
 
+  test("saying thanks to the greeting is not re-asked on the next page", async ({
+    page,
+  }) => {
+    await visitAt(page, DURING);
+
+    const greeting = page.getByTestId("festive-greeting");
+    await expect(greeting).toBeVisible({ timeout: 15_000 });
+    await greeting.getByRole("button", { name: /^Thanks$/ }).click();
+    await expect(greeting).toHaveCount(0);
+
+    /* It was dismissed in sessionStorage, so a second tab -- or anyone who
+       closed the first -- got the panel over the bottom-right corner of
+       every page again. The snow stays; only the panel is answered. */
+    await page.clock.install({ time: DURING });
+    await page.goto("/prices");
+    await expect(page.locator(SNOW)).toBeAttached({ timeout: 15_000 });
+    await expect(page.getByTestId("festive-greeting")).toHaveCount(0);
+  });
+
   test("prefers-reduced-motion means no moving decoration", async ({
     browser,
   }) => {
@@ -390,6 +411,17 @@ test.describe("the window itself", () => {
     /* Exclusive end, so New Year's Day is whole and 2 January is clean. */
     expect(isFestiveSeason(SEASON_END - 1)).toBe(true);
     expect(isFestiveSeason(SEASON_END)).toBe(false);
+  });
+
+  test("the greeting does not wish anyone a happy new year in mid-December", () => {
+    /* The window opens on 10 December. "Happy New Year" from that morning
+       reads as a template nobody checked. */
+    expect(festiveGreeting(SEASON_START)).toMatch(/season/i);
+    expect(festiveGreeting(NEW_YEAR_FROM - 1)).toMatch(/season/i);
+    expect(festiveGreeting(NEW_YEAR_FROM)).toMatch(/new year/i);
+    expect(festiveGreeting(SEASON_END - 1)).toMatch(/new year/i);
+    expect(NEW_YEAR_FROM).toBeGreaterThan(SEASON_START);
+    expect(NEW_YEAR_FROM).toBeLessThan(SEASON_END);
   });
 
   test("overdue begins only after the grace period", () => {

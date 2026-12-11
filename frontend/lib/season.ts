@@ -30,6 +30,23 @@ export const SEASON_START = Date.UTC(2026, 11, 10, 0, 0, 0); // 10 Dec 2026
  */
 export const SEASON_END = Date.UTC(2027, 0, 2, 0, 0, 0); // 2 Jan 2027
 
+/**
+ * First instant "Happy New Year" is a greeting rather than a prediction.
+ *
+ * The window opens on 10 December and the panel wished everyone a happy new
+ * year from that morning on -- three weeks early, which reads as a template
+ * nobody checked rather than as a greeting. Christmas week is where the two
+ * halves of the season meet, so that is where the wording turns over.
+ */
+export const NEW_YEAR_FROM = Date.UTC(2026, 11, 27, 0, 0, 0); // 27 Dec 2026
+
+/** What the festive panel says, given the date. */
+export function festiveGreeting(now: number = Date.now()): string {
+  return now >= NEW_YEAR_FROM
+    ? "Happy New Year from WhichCloud"
+    : "Season's greetings from WhichCloud";
+}
+
 /** How long after the end the code may linger before the test complains. */
 export const REMOVAL_GRACE_DAYS = 30;
 
