@@ -569,8 +569,13 @@ export function EstimateWorkbench() {
 
           <PricedDiagram option={option} provider={option.provider} />
 
+          {/* min-w-0 on both tracks. A grid item is at least as wide as its
+              min-content, and a table's min-content is the sum of its
+              columns' -- so on a 390px phone the breakdown card sat 27px
+              wider than the 342px column it was in and took the page with
+              it. */}
           <div className="grid gap-5 lg:grid-cols-2">
-            <div className="rounded-xl border border-line bg-surface p-5">
+            <div className="min-w-0 rounded-xl border border-line bg-surface p-5">
               <h3 className="text-[16px] font-semibold">Cost breakdown</h3>
               {/* Dearest first, with each line's share of the bill. The
                   table used to print the engine's own order, which is the
@@ -588,8 +593,19 @@ export function EstimateWorkbench() {
                     )
                     .map((i) => (
                     <tr key={i.label} className="border-b border-line last:border-0">
-                      <td className="py-2.5 pr-3 font-medium">{i.label}</td>
-                      <td className="py-2.5 pr-3 text-ink-3">{i.sku}</td>
+                      <td className="py-2.5 pr-3 font-medium">
+                        {i.label}
+                        {/* The SKU moves under the label on a phone. Three
+                            columns plus a share do not fit 390px, and what
+                            was being pushed off the right edge was the
+                            money -- the one column nobody can do without. */}
+                        <span className="mt-0.5 block break-all text-[12px] font-normal text-ink-3 sm:hidden">
+                          {i.sku}
+                        </span>
+                      </td>
+                      <td className="hidden py-2.5 pr-3 text-ink-3 sm:table-cell">
+                        {i.sku}
+                      </td>
                       <td className="tnum py-2.5 pr-3 text-right text-[12.5px] text-ink-3">
                         {sharePct(
                           option.monthly_usd > 0
@@ -621,7 +637,7 @@ export function EstimateWorkbench() {
               )}
             </div>
 
-            <div className="flex flex-col gap-5">
+            <div className="flex min-w-0 flex-col gap-5">
               <div className="rounded-xl border border-line bg-surface p-5">
                 <h3 className="text-[16px] font-semibold">Optimizations applied</h3>
                 <div className="mt-4 space-y-3.5">
