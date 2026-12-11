@@ -126,6 +126,10 @@ export function PricedDiagram({
       const pad =
         parseFloat(style.paddingLeft || "0") + parseFloat(style.paddingRight || "0");
       const available = el.clientWidth - pad;
+      /* Below sm the canvas is display:none and the list below stands in
+         for it, so there is nothing to measure. Without this the scale went
+         negative and the sizer collapsed. */
+      if (available <= 0) return;
       if (available === lastWidth.current) return;
       lastWidth.current = available;
 
@@ -199,7 +203,24 @@ export function PricedDiagram({
 
   return (
     <div className="flex flex-col gap-3">
-    <div ref={shell} className="rounded-xl border border-line bg-surface p-4">
+    {/* A phone gets the same figures as a list, not the drawing shrunk.
+        The canvas is 1180px wide and the pane on a 390px phone is ~342px:
+        fitting it whole put 13px labels at under 4px, so the section that
+        exists to show what each service costs showed a grey smudge, and
+        "hover any service" is not an instruction a touchscreen can follow.
+        Panning instead is no better -- the canvas has deliberate empty
+        space, so a third of it at a time reads as an empty panel. */}
+    <div className="sm:hidden">
+      <PricedList
+        chrome={chrome}
+        groups={groups}
+        nodes={nodes}
+        extras={extras}
+        provider={provider}
+        total={total}
+      />
+    </div>
+    <div ref={shell} className="hidden rounded-xl border border-line bg-surface p-4 sm:block">
       <div style={{ overflowX: "auto", overflowY: "hidden" }}>
       {/* A CSS transform does not change an element's layout box: the canvas
           below still occupies its authored width whatever it is scaled to,
@@ -389,7 +410,98 @@ export function PricedDiagram({
       </div>
     </div>
 
-      <HoverBoard node={active} provider={provider} total={total} />
+      {/* "Hover any service" is not an instruction a touchscreen can
+          follow, and the list above already carries every figure the board
+          would have revealed. */}
+      <div className="hidden sm:block">
+        <HoverBoard node={active} provider={provider} total={total} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The priced architecture as a list, for viewports too narrow to draw it on.
+ *
+ * Same nodes, same order, same shares -- read off the same props the canvas
+ * uses, so the two cannot drift. The tier labels carry the structure the
+ * arrows carry on the drawing: a reader still sees that the database sits
+ * in the data tier and the load balancer at the edge, which is most of what
+ * the picture was saying.
+ */
+function PricedList({
+  chrome,
+  groups,
+  nodes,
+  extras,
+  provider,
+  total,
+}: {
+  chrome: { label: string; logo: string; border: string };
+  groups: { kinds: string[]; label: string }[];
+  nodes: (ApiNode & { role: string })[];
+  extras: ApiNode[];
+  provider: string;
+  total: number;
+}) {
+  const row = (n: ApiNode, key: string) => (
+    <div
+      key={key}
+      className="flex items-center gap-2.5 border-b border-line py-2.5 last:border-0"
+    >
+      <ServiceIcon provider={provider} kind={n.kind} size={22} faded={!n.priced} />
+      <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">
+        {serviceName(provider, n.kind, n.label)}
+      </span>
+      {n.priced ? (
+        <>
+          <span className="tnum shrink-0 font-mono text-[13.5px] font-semibold text-ink">
+            {money(n.monthly_usd)}
+          </span>
+          <span className="tnum w-10 shrink-0 text-right font-mono text-[11.5px] text-ink-3">
+            {sharePct(total > 0 ? n.monthly_usd / total : 0)}
+          </span>
+        </>
+      ) : (
+        <span className="shrink-0 font-mono text-[11.5px] text-caution">
+          not priced
+        </span>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="rounded-xl border border-line bg-surface p-4">
+      <div className="flex items-center gap-2 border-b border-line pb-3">
+        <Icon icon={chrome.logo} width={18} height={18} aria-hidden />
+        <span className="text-[13.5px] font-semibold text-ink-2">
+          {chrome.label}
+        </span>
+      </div>
+
+      {groups.map((g) => {
+        const inTier = nodes.filter((n) => g.kinds.includes(n.role));
+        if (!inTier.length) return null;
+        return (
+          <div key={g.label} className="mt-3">
+            <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-ink-3">
+              {g.label}
+            </div>
+            <div className="mt-0.5">
+              {inTier.map((n) => row(n, n.id))}
+            </div>
+          </div>
+        );
+      })}
+
+      {extras.length > 0 && (
+        <div className="mt-3">
+          <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-ink-3">
+            Supporting services
+          </div>
+          <div className="mt-0.5">{extras.map((n) => row(n, n.id))}</div>
+        </div>
+      )}
     </div>
   );
 }
