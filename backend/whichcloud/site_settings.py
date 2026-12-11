@@ -71,7 +71,7 @@ def validate_contact(raw: str) -> str:
     if not _EMAIL.match(value):
         raise InvalidContact(
             "That does not look like an email address. Enter just the "
-            "address itself, like you@yourdomain.com -- no name and no "
+            "address itself, like you@example.com -- no name and no "
             "angle brackets."
         )
     return value

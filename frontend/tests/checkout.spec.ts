@@ -31,10 +31,17 @@ const PLAN = {
 async function stubCatalog(
   page: import("@playwright/test").Page,
   currencies: string[],
+  contact_email = "",
 ) {
   await page.route("**/billing/plans", (route) =>
     route.fulfill({
-      json: { plans: [PLAN], not_yet_built: [], currencies, gateways: {} },
+      json: {
+        plans: [PLAN],
+        not_yet_built: [],
+        currencies,
+        gateways: {},
+        contact_email,
+      },
     }),
   );
 }
@@ -59,7 +66,23 @@ test("with no gateway configured the page explains instead of failing", async ({
   await page.goto("/checkout?plan=pro");
   const pay = page.getByRole("button", { name: "Payments opening soon" });
   await expect(pay).toBeDisabled();
-  await expect(page.getByRole("link", { name: "sales@whichcloud.com" })).toBeVisible();
+  await expect(page.getByText("Nothing is charged until they are.")).toBeVisible();
+  /* And no address, because none is configured. This used to offer
+     sales@whichcloud.com -- a domain somebody else owns, with live mail on
+     two providers, so every "activate it by hand" enquiry went to a
+     stranger who could only ignore it. */
+  await expect(page.locator('a[href^="mailto:"]')).toHaveCount(0);
+});
+
+test("with a contact address configured, the fallback offers it", async ({ page }) => {
+  await stubCatalog(page, [], "billing@operator.example.com");
+  await page.goto("/checkout?plan=pro");
+  const link = page.getByRole("link", { name: "billing@operator.example.com" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute(
+    "href",
+    /^mailto:billing@operator\.example\.com\?subject=/,
+  );
 });
 
 test("a plan that is not sold online says so", async ({ page }) => {

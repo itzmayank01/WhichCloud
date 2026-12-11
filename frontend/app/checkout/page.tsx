@@ -68,6 +68,12 @@ function CheckoutInner() {
 
   const plan = catalog?.plans.find((p) => p.id === planId);
   const gatewayReady = (catalog?.currencies ?? []).includes(currency);
+  /* The operator's published address, or nothing. This page used to print
+     `sales@whichcloud.com`, which is a registered domain with live MX on
+     two providers -- every "we'll activate it by hand" enquiry went to a
+     stranger's mailbox, and the sender had no way to know. Unset is
+     visible; wrong is not. Set it at /account/payments. */
+  const contactEmail = catalog?.contact_email ?? "";
   /* The no-merchant rail: a UPI transfer a person confirms. Rupees only, and
      used only when no gateway can take the payment, since a gateway renews
      and unlocks on a signature while this buys a fixed term. */
@@ -160,9 +166,9 @@ function CheckoutInner() {
             >
               See plans
             </Link>
-            {plan?.id === "enterprise" && (
+            {plan?.id === "enterprise" && contactEmail && (
               <a
-                href="mailto:sales@whichcloud.com"
+                href={`mailto:${contactEmail}`}
                 className="rounded-lg border border-line px-4 py-2 text-[14px] font-semibold text-ink"
               >
                 Talk to sales
@@ -351,14 +357,21 @@ function CheckoutInner() {
           {!canPay && (
             <p className="mt-3 rounded-lg bg-sunk px-3 py-2 text-[12.5px] text-ink-2">
               {currency === "inr" ? "UPI, card and netbanking payments" : "Card payments"} are
-              being switched on for this site. To get {plan.name} now, email{" "}
-              <a
-                className="text-accent underline"
-                href={`mailto:sales@whichcloud.com?subject=${encodeURIComponent(`WhichCloud ${plan.name} (${annual ? "yearly" : "monthly"})`)}`}
-              >
-                sales@whichcloud.com
-              </a>{" "}
-              and we&apos;ll activate it by hand.
+              being switched on for this site.{" "}
+              {contactEmail ? (
+                <>
+                  To get {plan.name} now, email{" "}
+                  <a
+                    className="text-accent underline"
+                    href={`mailto:${contactEmail}?subject=${encodeURIComponent(`WhichCloud ${plan.name} (${annual ? "yearly" : "monthly"})`)}`}
+                  >
+                    {contactEmail}
+                  </a>{" "}
+                  and we&apos;ll activate it by hand.
+                </>
+              ) : (
+                <>Nothing is charged until they are.</>
+              )}
             </p>
           )}
 

@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
 import { Icon } from "@iconify/react";
 
 export type NavItemKey =
@@ -63,6 +64,28 @@ export function SidebarNav({
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
+  /* The support address the operator published, fetched when the panel is
+     opened rather than on every page that renders the sidebar.
+     It was a hard-coded `support@whichcloud.io`: a real domain, with live
+     MX at mailbox.org, belonging to somebody else. Anyone who wrote to it
+     was writing to a stranger and being met with silence. Nothing is shown
+     until an address is configured at /account/payments. */
+  const [supportEmail, setSupportEmail] = useState("");
+  useEffect(() => {
+    if (!showHelpModal || supportEmail) return;
+    let live = true;
+    api
+      .billingPlans()
+      .then((c) => {
+        if (live) setSupportEmail(c.contact_email ?? "");
+      })
+      .catch(() => {
+        /* No address beats a guessed one. */
+      });
+    return () => {
+      live = false;
+    };
+  }, [showHelpModal, supportEmail]);
   const [showNotificationsModal, setShowNotificationsModal] = useState(false);
 
   const navItems: { key: NavItemKey; label: string; icon: string; badge?: string }[] = [
@@ -389,10 +412,17 @@ export function SidebarNav({
                   Visit Docs →
                 </Link>
               </div>
-              <div className="rounded-xl border border-line bg-sunk p-3 flex items-center justify-between">
-                <span className="text-ink-2">FinOps Engineering Team</span>
-                <span className="font-mono text-ink">support@whichcloud.io</span>
-              </div>
+              {supportEmail && (
+                <div className="rounded-xl border border-line bg-sunk p-3 flex items-center justify-between gap-3">
+                  <span className="text-ink-2">FinOps Engineering Team</span>
+                  <a
+                    href={`mailto:${supportEmail}`}
+                    className="min-w-0 truncate font-mono text-ink hover:underline"
+                  >
+                    {supportEmail}
+                  </a>
+                </div>
+              )}
             </div>
 
             <div className="mt-6 flex justify-end">

@@ -578,20 +578,30 @@ export default function PricingPage() {
                                 : "text-emerald-500"
                           }`}
                         />
+                        {/* min-w-0 and a space before the chip. A flex item
+                            is as narrow as its widest unbreakable run, and
+                            with no whitespace between the feature name and a
+                            whitespace-nowrap badge, "CloudFormation" plus
+                            "COMING SOON" was one such run: 201px of it in a
+                            162px column, which at 1024px pushed 12px of the
+                            Scale card off the right of the page. */}
                         <span
-                          className={
+                          className={`min-w-0 ${
                             feat.comingSoon
                               ? "text-ink-3"
                               : feat.highlight
                                 ? "font-medium text-ink"
                                 : "text-ink-2"
-                          }
+                          }`}
                         >
                           {feat.name}
                           {feat.comingSoon && (
-                            <span className="ml-1.5 whitespace-nowrap rounded border border-line bg-sunk px-1.5 py-px align-middle text-[10.5px] font-semibold uppercase tracking-wide text-ink-3">
-                              Coming soon
-                            </span>
+                            <>
+                              {" "}
+                              <span className="whitespace-nowrap rounded border border-line bg-sunk px-1.5 py-px align-middle text-[10.5px] font-semibold uppercase tracking-wide text-ink-3">
+                                Coming soon
+                              </span>
+                            </>
                           )}
                         </span>
                       </div>

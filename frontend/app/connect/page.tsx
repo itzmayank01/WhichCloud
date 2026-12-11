@@ -240,7 +240,7 @@ export default function ConnectAccountsPage() {
                   <input
                     type="email"
                     required
-                    placeholder="sarah@company.com"
+                    placeholder="sarah@example.com"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                     className="mt-1.5 w-full rounded-lg border border-line bg-canvas px-3.5 py-2 text-[14px] text-ink placeholder:text-ink-3 outline-none focus:border-accent"

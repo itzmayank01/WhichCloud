@@ -51,6 +51,27 @@ def _app_origin() -> str:
 # ------------------------------------------------------------------ catalog
 
 
+def _not_self_serve(plan) -> str:
+    """Why this plan cannot be bought here, and who to ask instead.
+
+    The address used to be `sales@whichcloud.com`, written into two
+    refusals a buyer reads at the moment they are trying to pay. That
+    domain is registered to somebody else and its mail is live, so the one
+    person most likely to act on the message was sent to a stranger. The
+    operator's published address is used when there is one; when there is
+    not, the refusal says so rather than inventing a mailbox.
+    """
+    if plan.id == "free":
+        return f"{plan.name} is not self-serve. It is the free tier -- nothing to buy."
+    where = site_settings.contact_email()
+    who = (
+        f"Contact {where}"
+        if where
+        else "Contact whoever runs this deployment; no address is published here yet"
+    )
+    return f"{plan.name} is not self-serve. {who} -- a card cannot buy an SLA."
+
+
 @router.get("/plans")
 def list_plans() -> dict:
     """The catalog. Public: prices are not a secret, and the pricing page
@@ -225,15 +246,7 @@ def start_checkout(
     if plan.id != body.plan_id.strip().lower():
         raise HTTPException(400, f"no plan named {body.plan_id!r}")
     if not plan.checkout_allowed:
-        raise HTTPException(
-            400,
-            f"{plan.name} is not self-serve. "
-            + (
-                "It is the free tier -- nothing to buy."
-                if plan.id == "free"
-                else "Contact sales@whichcloud.com; a card cannot buy an SLA."
-            ),
-        )
+        raise HTTPException(400, _not_self_serve(plan))
 
     currency = body.currency.strip().lower()
     try:
@@ -483,15 +496,7 @@ def start_upi_order(
     if plan.id != body.plan_id.strip().lower():
         raise HTTPException(400, f"no plan named {body.plan_id!r}")
     if not plan.checkout_allowed:
-        raise HTTPException(
-            400,
-            f"{plan.name} is not self-serve. "
-            + (
-                "It is the free tier -- nothing to buy."
-                if plan.id == "free"
-                else "Contact sales@whichcloud.com; a transfer cannot buy an SLA."
-            ),
-        )
+        raise HTTPException(400, _not_self_serve(plan))
 
     amount = plan.price_minor("inr", annual=body.annual)
     if amount <= 0:
