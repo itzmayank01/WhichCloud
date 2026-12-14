@@ -482,6 +482,15 @@ export function WorkspaceView({
          input ON the canvas, so an unguarded "t" would swallow the letter
          and arm the text tool instead -- the editor fighting the person
          using it. contentEditable covers the inline label editors. */
+      /* A held key auto-repeats, and a repeat is not a second press. This
+         matters because one branch below used to TOGGLE: holding "s" strobed
+         the palette open and shut, and anything that delivered the keydown
+         twice cancelled it out entirely -- the palette never opened, while
+         every other shortcut looked fine because setting a tool twice is the
+         same as setting it once. Nothing in here may depend on running
+         exactly once. */
+      if (event.repeat) return;
+
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -526,7 +535,10 @@ export function WorkspaceView({
       else if (key === "a") setTool(tool === "connect" ? "select" : "connect");
       else if (key === "r") setTool(tool === "box" ? "select" : "box");
       else if (key === "t") setTool(tool === "text" ? "select" : "text");
-      else if (key === "s") setPalette((open) => !open);
+      /* Opens; it does not toggle. A shortcut whose job is "show me the
+         services" should show them however many times it runs, and Escape
+         and the rail button are both already a way to close. */
+      else if (key === "s") setPalette(true);
       else return;
 
       event.preventDefault();
