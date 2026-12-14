@@ -19,6 +19,9 @@ type Tool = {
   /** Held down rather than pressed: inspect and ask are modes. */
   active?: boolean;
   disabled?: boolean;
+  /** Shown in the tooltip and, by being shown, taught. A shortcut nobody
+   *  can discover is a shortcut for the person who wrote it. */
+  shortcut?: string;
 };
 
 function Divider() {
@@ -37,22 +40,48 @@ export function ToolRail({ tools }: { tools: (Tool | "divider")[] }) {
         tool === "divider" ? (
           <Divider key={`divider-${index}`} />
         ) : (
-          <button
-            key={tool.id}
-            type="button"
-            title={tool.label}
-            aria-label={tool.label}
-            aria-pressed={tool.active}
-            disabled={tool.disabled}
-            onClick={tool.onSelect}
-            className={`grid h-8 w-8 place-items-center rounded-lg transition-colors disabled:opacity-30 ${
-              tool.active
-                ? "bg-accent text-canvas"
-                : "text-ink-2 hover:bg-sunk hover:text-ink"
-            }`}
-          >
-            {tool.icon}
-          </button>
+          /* The tooltip is drawn rather than left to the browser's `title`.
+             A rail of unlabelled glyphs is only usable if naming one is
+             instant, and `title` waits a second or two before appearing --
+             long enough that the reader has already given up and clicked
+             it to find out, which on a tool that is a mode means they are
+             now in it. It also cannot show the shortcut as anything but
+             more grey text. */
+          <div key={tool.id} className="group relative">
+            <button
+              type="button"
+              aria-label={
+                tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label
+              }
+              aria-keyshortcuts={tool.shortcut}
+              aria-pressed={tool.active}
+              disabled={tool.disabled}
+              onClick={tool.onSelect}
+              className={`grid h-8 w-8 place-items-center rounded-lg transition-colors disabled:opacity-30 ${
+                tool.active
+                  ? "bg-accent text-canvas"
+                  : "text-ink-2 hover:bg-sunk hover:text-ink"
+              }`}
+            >
+              {tool.icon}
+            </button>
+
+            {/* Hidden from assistive technology: the button's own label
+                already carries this text, and announcing it twice is worse
+                than not drawing it at all. Shown on keyboard focus as well
+                as hover, or the rail is unusable without a mouse. */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute left-[calc(100%+0.5rem)] top-1/2 z-50 hidden -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-ink px-2 py-1 text-[11.5px] font-medium text-canvas shadow-lg group-focus-within:flex group-hover:flex"
+            >
+              {tool.label}
+              {tool.shortcut && (
+                <kbd className="rounded border border-canvas/25 bg-canvas/15 px-1 font-mono text-[10px] uppercase">
+                  {tool.shortcut}
+                </kbd>
+              )}
+            </span>
+          </div>
         ),
       )}
     </div>
@@ -125,6 +154,18 @@ export const ToolIcons = {
   text: (
     <svg viewBox="0 0 20 20" className="h-4 w-4" {...stroke} aria-hidden>
       <path d="M4.5 5.5V4h11v1.5M10 4v12M7.5 16h5" />
+    </svg>
+  ),
+  undo: (
+    <svg viewBox="0 0 20 20" className="h-4 w-4" {...stroke} aria-hidden>
+      <path d="M4 9h8.5a3.5 3.5 0 110 7H9" />
+      <path d="M7 5.5L3.5 9 7 12.5" />
+    </svg>
+  ),
+  redo: (
+    <svg viewBox="0 0 20 20" className="h-4 w-4" {...stroke} aria-hidden>
+      <path d="M16 9H7.5a3.5 3.5 0 100 7H11" />
+      <path d="M13 5.5L16.5 9 13 12.5" />
     </svg>
   ),
   /** Connect two services. An actual arrow, because that is the word people

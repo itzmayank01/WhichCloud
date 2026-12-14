@@ -324,6 +324,11 @@ export function WorkspaceView({
      nothing outstanding, and "Saving…" on arrival would be a lie. */
   const [sketchSave, setSketchSave] = useState<SketchSaveState>("saved");
   const [command, setCommand] = useState<SketchCommand | null>(null);
+  /* Reported up from the canvas so the rail can grey its history buttons.
+     A permanently-enabled undo that does nothing teaches people the button
+     is broken, which is worse than not offering it. */
+  const [history, setHistory] = useState({ canUndo: false, canRedo: false });
+  const [resetAsked, setResetAsked] = useState(false);
 
   // Seed only the saved workload text & cloud preference on mount — never restore stale architecture results
   useEffect(() => {
@@ -471,17 +476,65 @@ export function WorkspaceView({
      whichever node was moved, and a handler on the pane would not see it. */
   useEffect(() => {
     if (!sketching) return;
+
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (tool !== "select") setTool("select");
-      else {
-        setSketching(false);
-        setPalette(false);
+      /* Never while the reader is typing. Renaming a node happens in an
+         input ON the canvas, so an unguarded "t" would swallow the letter
+         and arm the text tool instead -- the editor fighting the person
+         using it. contentEditable covers the inline label editors. */
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+      ) {
+        return;
       }
+
+      const meta = event.metaKey || event.ctrlKey;
+
+      if (meta && event.key.toLowerCase() === "z") {
+        /* Cmd+Shift+Z and Cmd+Y both redo: the first is what Mac editors
+           use, the second what Windows ones do, and a reader should not
+           have to know which convention this canvas picked. */
+        event.preventDefault();
+        setCommand({ type: event.shiftKey ? "redo" : "undo" });
+        return;
+      }
+      if (meta && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        setCommand({ type: "redo" });
+        return;
+      }
+      /* Everything below is a bare letter, so a browser or OS shortcut
+         must win: Cmd+A is select-all, not the arrow tool. */
+      if (meta || event.altKey) return;
+
+      if (event.key === "Escape") {
+        if (palette) setPalette(false);
+        else if (tool !== "select") setTool("select");
+        else setSketching(false);
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+      /* The letters the rest of the industry uses, so the muscle memory a
+         reader already has works here: v select, a arrow, t text, r
+         rectangle. "s" for service is ours, because nothing standard
+         covers "open the palette". */
+      if (key === "v") setTool("select");
+      else if (key === "a") setTool(tool === "connect" ? "select" : "connect");
+      else if (key === "r") setTool(tool === "box" ? "select" : "box");
+      else if (key === "t") setTool(tool === "text" ? "select" : "text");
+      else if (key === "s") setPalette((open) => !open);
+      else return;
+
+      event.preventDefault();
     };
+
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sketching, tool]);
+  }, [sketching, tool, palette]);
 
   // Built once and rendered in both places -- floating over the pane, and
   // again inside the full-page overlay. Going full page should not cost you
@@ -736,6 +789,7 @@ export function WorkspaceView({
                   command={command}
                   onCommandDone={() => setCommand(null)}
                   onSaveStateChange={setSketchSave}
+                  onHistoryChange={setHistory}
                 />
               </div>
 
@@ -801,6 +855,7 @@ export function WorkspaceView({
                     {
                       id: "select",
                       label: "Select and move",
+                      shortcut: "V",
                       icon: ToolIcons.cursor,
                       active: tool === "select",
                       onSelect: () => setTool("select"),
@@ -808,6 +863,7 @@ export function WorkspaceView({
                     {
                       id: "connect",
                       label: "Draw an arrow between two services",
+                      shortcut: "A",
                       icon: ToolIcons.arrow,
                       active: tool === "connect",
                       onSelect: () =>
@@ -816,6 +872,7 @@ export function WorkspaceView({
                     {
                       id: "add",
                       label: "Add a service",
+                      shortcut: "S",
                       icon: ToolIcons.plus,
                       active: palette,
                       onSelect: () => setPalette((open) => !open),
@@ -823,6 +880,7 @@ export function WorkspaceView({
                     {
                       id: "box",
                       label: "Draw a boundary",
+                      shortcut: "R",
                       icon: ToolIcons.box,
                       active: tool === "box",
                       onSelect: () => setTool(tool === "box" ? "select" : "box"),
@@ -830,16 +888,43 @@ export function WorkspaceView({
                     {
                       id: "text",
                       label: "Add a label",
+                      shortcut: "T",
                       icon: ToolIcons.text,
                       active: tool === "text",
                       onSelect: () => setTool(tool === "text" ? "select" : "text"),
+                    },
+                    "divider",
+                    /* Undo sits with the tools, not in a menu. It is the
+                       control that makes every tool above it safe to try,
+                       and a reader who cannot see it has no reason to
+                       believe a wrong move is recoverable. */
+                    {
+                      id: "undo",
+                      label: "Undo",
+                      shortcut: "⌘Z",
+                      icon: ToolIcons.undo,
+                      disabled: !history.canUndo,
+                      onSelect: () => setCommand({ type: "undo" }),
+                    },
+                    {
+                      id: "redo",
+                      label: "Redo",
+                      shortcut: "⇧⌘Z",
+                      icon: ToolIcons.redo,
+                      disabled: !history.canRedo,
+                      onSelect: () => setCommand({ type: "redo" }),
                     },
                     "divider",
                     {
                       id: "reset",
                       label: "Start again from the priced layout",
                       icon: ToolIcons.replay,
-                      onSelect: () => setSeedToken((n) => n + 1),
+                      /* Asks first. This throws away every edit, it sits
+                         one pixel from the tools people press constantly,
+                         and it used to fire on a single click -- the one
+                         button on the rail that could destroy an hour of
+                         work was the one that asked for no confirmation. */
+                      onSelect: () => setResetAsked(true),
                     },
                   ]}
                 />
@@ -876,19 +961,61 @@ export function WorkspaceView({
                 </div>
               )}
 
+              {resetAsked && (
+                <div className="absolute inset-0 z-40 grid place-items-center bg-canvas/70 p-4 backdrop-blur-[2px]">
+                  <div
+                    role="alertdialog"
+                    aria-modal="true"
+                    aria-labelledby="sketch-reset-title"
+                    className="max-w-sm rounded-xl border border-line bg-surface p-4 shadow-xl"
+                  >
+                    <p id="sketch-reset-title" className="text-[14px] font-semibold text-ink">
+                      Discard your changes to this diagram?
+                    </p>
+                    <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">
+                      Everything you have moved, added or renamed goes back to the
+                      layout the pricer produced. This one cannot be undone.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSeedToken((n) => n + 1);
+                          setResetAsked(false);
+                          setPicked(null);
+                        }}
+                        className="rounded-lg bg-spend px-3 py-1.5 text-[12.5px] font-semibold text-canvas transition-opacity hover:opacity-90"
+                      >
+                        Start again
+                      </button>
+                      <button
+                        type="button"
+                        autoFocus
+                        onClick={() => setResetAsked(false)}
+                        className="rounded-lg border border-line px-3 py-1.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+                      >
+                        Keep my changes
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-4">
                 {/* Says what the SELECTED tool does. One fixed line listing
                     every gesture is the same as no line: the reader has to
                     find their case in it, which is the work the hint was
                     supposed to save. */}
                 <span className="pointer-events-auto rounded-lg border border-line bg-surface/95 px-3 py-1.5 font-mono text-[11.5px] text-ink-3 shadow-sm backdrop-blur">
-                  {tool === "connect"
-                    ? "drag from any blue dot on a box to another box to draw an arrow"
-                    : tool === "box"
-                      ? "click the canvas to drop a boundary"
-                      : tool === "text"
-                        ? "click the canvas to place a label"
-                        : "drag to move · double-click to rename · ⌫ to delete"}
+                  {palette
+                    ? "pick a service — it lands in the middle of the canvas"
+                    : tool === "connect"
+                      ? "drag from any blue dot on a box to another box to draw an arrow"
+                      : tool === "box"
+                        ? "click the canvas to drop a boundary"
+                        : tool === "text"
+                          ? "click the canvas to place a label"
+                          : "drag to move · double-click to rename · ⌫ to delete · ⌘Z to undo"}
                 </span>
               </div>
             </>

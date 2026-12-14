@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addEdge,
   Background,
@@ -25,6 +25,14 @@ import {
 // splits the bundle.
 import "@xyflow/react/dist/style.css";
 import type { Node as TopoNode, Edge as TopoEdge } from "@/lib/api";
+import { HISTORY_LIMIT, isEditedFrom } from "@/lib/sketchHistory";
+
+/* React Flow's own node and edge types, not the structural subset the
+   history helpers accept -- what goes back onto the canvas has to be a real
+   node, with every field React Flow put on it preserved. The helpers take
+   less than this, which is why they can live in a module that does not
+   import React Flow at all. */
+type Snapshot = { nodes: RFNode[]; edges: RFEdge[] };
 import { buildGraphModel, STANDBY_LABEL } from "@/lib/graphModel";
 import { layout, type CloudId } from "@/lib/elkLayout";
 // Shared with the priced canvas on purpose. These are what make a box look
@@ -265,7 +273,15 @@ export type Selection = {
 
 export type Command =
   | { type: "rename"; id: string; label: string }
-  | { type: "delete"; id: string };
+  | { type: "delete"; id: string }
+  /* Undo and redo arrive the same way as rename and delete: the rail lives
+     outside the ReactFlowProvider and cannot reach the canvas state
+     directly, and this channel already exists for exactly that reason. */
+  | { type: "undo" }
+  | { type: "redo" };
+
+/** What the rail needs to know to enable or grey its two history buttons. */
+export type HistoryState = { canUndo: boolean; canRedo: boolean };
 
 function Inner({
   nodes: topoNodes,
@@ -280,6 +296,7 @@ function Inner({
   command,
   onCommandDone,
   onSaveStateChange,
+  onHistoryChange,
 }: {
   nodes: TopoNode[];
   edges: TopoEdge[];
@@ -295,6 +312,7 @@ function Inner({
   command?: Command | null;
   onCommandDone?: () => void;
   onSaveStateChange?: (state: SaveState) => void;
+  onHistoryChange?: (state: HistoryState) => void;
 }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<RFNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
@@ -533,6 +551,89 @@ function Inner({
     );
   }, [nodes, edges, onSelectionChange]);
 
+  /* ── Undo ──────────────────────────────────────────────────────────────
+     The editor had none. The only way back from a wrong move was "start
+     again from the priced layout", which throws away every edit -- so the
+     cost of one mistake was the whole sketch, and the rational response to
+     that is to stop experimenting. An editor people are afraid to touch is
+     not an editor.
+
+     History is kept as whole snapshots rather than inverse operations.
+     Snapshots are a few hundred nodes at most, they cannot drift out of
+     step with the state the way a hand-written inverse for each of six
+     operations can, and adding a seventh operation later costs nothing. */
+  const [past, setPast] = useState<Snapshot[]>([]);
+  const [future, setFuture] = useState<Snapshot[]>([]);
+  /* The last state we considered a committed step; the thing an undo
+     returns to is the one BEFORE it. */
+  const committed = useRef<Snapshot | null>(null);
+  /* Set while undo/redo is writing, so the watcher below does not record
+     that write as a fresh edit and make undo un-undoable. */
+  const restoring = useRef(false);
+
+  useEffect(() => {
+    onHistoryChange?.({ canUndo: past.length > 0, canRedo: future.length > 0 });
+  }, [past.length, future.length, onHistoryChange]);
+
+  useEffect(() => {
+    if (nodes.length === 0 && edges.length === 0) return;
+
+    const current: Snapshot = { nodes, edges };
+
+    if (restoring.current) {
+      restoring.current = false;
+      committed.current = current;
+      return;
+    }
+
+    /* Nothing is recorded mid-drag. React Flow reports a change per frame,
+       and a history entry per frame means twenty presses of undo to take
+       back one movement of one box. */
+    if (nodes.some((n) => n.dragging)) return;
+
+    if (committed.current === null) {
+      committed.current = current;
+      return;
+    }
+
+    if (!isEditedFrom(committed.current, current)) return;
+
+    /* Coalesced. Typing a label is a change per keystroke; a reader thinks
+       of it as one edit and expects one undo to remove the word. */
+    const previous = committed.current;
+    const timer = window.setTimeout(() => {
+      setPast((stack) => [...stack.slice(-(HISTORY_LIMIT - 1)), previous]);
+      setFuture([]);
+      committed.current = current;
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [nodes, edges, onHistoryChange]);
+
+  const step = useCallback(
+    (direction: "undo" | "redo") => {
+      const from = direction === "undo" ? past : future;
+      if (from.length === 0) return;
+      const target = from[from.length - 1];
+      const here: Snapshot = committed.current ?? { nodes, edges };
+
+      restoring.current = true;
+      if (direction === "undo") {
+        setPast((stack) => stack.slice(0, -1));
+        setFuture((stack) => [...stack, here]);
+      } else {
+        setFuture((stack) => stack.slice(0, -1));
+        setPast((stack) => [...stack, here]);
+      }
+      /* Selection is dropped on the way back. Restoring it would highlight
+         a node the reader may have just deleted and then un-deleted, which
+         reads as the editor choosing something on their behalf. */
+      setNodes(target.nodes.map((n) => ({ ...n, selected: false })));
+      setEdges(target.edges);
+      onSelectionChange?.(null);
+    },
+    [past, future, nodes, edges, setNodes, setEdges, onSelectionChange],
+  );
+
   /* Commands from that panel. Kept as an imperative handle rather than more
      props because the panel lives outside the ReactFlowProvider -- it cannot
      reach useReactFlow, and threading a callback per action would mean a new
@@ -557,8 +658,11 @@ function Inner({
         ),
       );
     }
+    if (command.type === "undo" || command.type === "redo") {
+      step(command.type);
+    }
     onCommandDone?.();
-  }, [command, setNodes, setEdges, onCommandDone]);
+  }, [command, setNodes, setEdges, onCommandDone, step]);
 
   const onConnect = useCallback(
     (connection: Connection) =>
@@ -649,6 +753,7 @@ export function SketchCanvas(props: {
   command?: Command | null;
   onCommandDone?: () => void;
   onSaveStateChange?: (state: SaveState) => void;
+  onHistoryChange?: (state: HistoryState) => void;
 }) {
   return (
     <ReactFlowProvider>
