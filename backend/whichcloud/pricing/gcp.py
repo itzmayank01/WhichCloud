@@ -26,6 +26,15 @@ from .models import ComputeQuery, PricePoint, PriceTier, provider_region
 from .specs import gcp_arch_for
 
 INSTANCES_URL = "https://instances.vantage.sh/gcp/instances.json"
+
+# E2 shared-core machines are billed as a fraction of a vCPU plus their RAM, so
+# each costs exactly this fraction of e2-standard-2 (2 vCPU + 8 GB). Vantage
+# lists them with 2 full vCPUs and prices them like a nearly-full machine --
+# about 6x too high for e2-micro. Checked against Google's own Mumbai SKUs:
+# core 0.0262 + 0.25 of that + 1 GB of RAM gives 0.0101 for e2-micro (Google's
+# burstable-micro SKU says 0.0091), 0.0201 for e2-small, 0.0402 for e2-medium.
+_E2_SHARED_CORE = {"e2-micro": Decimal("0.125"), "e2-small": Decimal("0.25"), "e2-medium": Decimal("0.5")}
+_E2_REFERENCE = "e2-standard-2"
 CATALOG_API = "https://cloudbilling.googleapis.com/v1/services"
 
 CACHE_DIR = Path(os.getenv("WHICHCLOUD_CACHE", Path.home() / ".cache" / "whichcloud"))
@@ -74,12 +83,28 @@ def load_compute_prices(region_key: str, path: Path | None = None) -> list[Price
     with path.open() as fh:
         catalog = json.load(fh)
 
+    reference = next(
+        (
+            ((m.get("pricing") or {}).get(region) or {}).get("linux") or {}
+            for m in catalog
+            if m.get("instance_type") == _E2_REFERENCE
+        ),
+        {},
+    )
+
     points: list[PricePoint] = []
     for machine in catalog:
         linux = ((machine.get("pricing") or {}).get(region) or {}).get("linux") or {}
         name = machine.get("instance_type")
         if not name:
             continue
+        if name in _E2_SHARED_CORE:
+            # No reference price means no honest number: leave the row out
+            # rather than ship Vantage's.
+            ref = {k: _decimal(reference.get(k)) for k in ("ondemand", "spot")}
+            linux = {
+                k: str(v * _E2_SHARED_CORE[name]) for k, v in ref.items() if v is not None
+            }
 
         vcpu = int(machine["vCPU"]) if machine.get("vCPU") else None
         mem = float(machine["memory"]) if machine.get("memory") else None
