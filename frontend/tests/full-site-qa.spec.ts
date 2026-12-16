@@ -26,6 +26,10 @@ const ALERT_SELECTOR = '[role="alert"]:not(#__next-route-announcer__)';
 function trackPageHealth(page: import("@playwright/test").Page) {
   const consoleErrors: string[] = [];
   const failedRequests: string[] = [];
+  /** Deliberate 5xx the product uses to degrade; not failures. */
+  const degraded: string[] = [];
+  /** Body reads still in flight; `settle()` awaits them before asserting. */
+  const pending: Promise<void>[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") {
       const txt = msg.text();
@@ -41,18 +45,64 @@ function trackPageHealth(page: import("@playwright/test").Page) {
   page.on("response", (res) => {
     const status = res.status();
     const url = res.url();
-    if (status >= 500 && !url.includes("clerk")) {
-      failedRequests.push(`${status} ${url}`);
+    if (status < 500 || url.includes("clerk")) return;
+
+    /* The hero showcase answers 503 ON PURPOSE when the catalog cannot
+       price two clouds completely, with a ten-second cache so the section
+       degrades instead of showing a comparison it cannot stand behind.
+       That is the route working, not failing — but it is indistinguishable
+       from a crash by status alone, and it happens every time the backend
+       is on the bundled fallback catalog (Postgres not running), which is
+       the normal state on a developer's machine.
+
+       So it is read, not guessed at: only the designed body is forgiven,
+       and the test is annotated so a degraded run is visible in the report
+       rather than silently passing. A 503 from the same route for any
+       other reason still fails. */
+    if (url.includes("/api/landing/showcase")) {
+      degraded.push(`${status} ${url}`);
+      pending.push(
+        res
+          .text()
+          .then((body) => {
+            if (!/without two complete options/i.test(body)) {
+              failedRequests.push(`${status} ${url} — ${body.slice(0, 120)}`);
+            }
+          })
+          .catch(() => {
+            failedRequests.push(`${status} ${url} (body unreadable)`);
+          }),
+      );
+      return;
     }
+
+    failedRequests.push(`${status} ${url}`);
   });
-  return { consoleErrors, failedRequests };
+
+  /** Await any response bodies still being read, then report. */
+  async function settle() {
+    await Promise.all(pending);
+    if (degraded.length && failedRequests.length === 0) {
+      test
+        .info()
+        .annotations.push({
+          type: "degraded",
+          description:
+            "hero showcase served its designed 503 — the backend has no " +
+            "catalog able to price two clouds completely (usually the " +
+            "bundled fallback, i.e. Postgres is not running)",
+        });
+    }
+  }
+
+  return { consoleErrors, failedRequests, settle };
 }
 
 test.describe("Phase 5: Whole-site UI QA", () => {
   test("Home (/) desktop & mobile, honest copy, keyboard focus, no horizontal overflow", async ({
     page,
   }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/", { waitUntil: "load" });
     await expect(page.locator("header").first()).toBeVisible();
@@ -87,11 +137,12 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     });
     expect(overflow).toBeLessThanOrEqual(4);
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test("Price index (/prices) shows last-updated timestamp & filters", async ({ page }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.goto("/prices", { waitUntil: "load" });
 
     const stamp = page.getByTestId("prices-last-updated");
@@ -104,11 +155,12 @@ test.describe("Phase 5: Whole-site UI QA", () => {
 
     await page.screenshot({ path: path.join(QA_DIR, "prices-desktop.png"), fullPage: false });
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test("Estimate (/estimate) form + describe mode + stamp", async ({ page }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.goto("/estimate", { waitUntil: "load" });
     await expect(page.getByRole("button", { name: "Price it" })).toBeVisible();
 
@@ -134,11 +186,12 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     );
 
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test("Plan (/plan) submits workload and displays tiers + stamp", async ({ page }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.goto("/plan", { waitUntil: "load" });
     await expect(page.locator("#description")).toBeVisible();
 
@@ -152,6 +205,7 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await page.screenshot({ path: path.join(QA_DIR, "plan-desktop.png"), fullPage: false });
 
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
@@ -159,7 +213,7 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     page,
     request,
   }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/terraform", { waitUntil: "load" });
 
@@ -281,11 +335,12 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     expect(tfOverflow).toBeLessThanOrEqual(4);
 
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test("Audit (/audit) signed-out gate: no picker that cannot succeed", async ({ page }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.goto("/audit", { waitUntil: "load" });
 
     // /audit needs a signed-in caller -- it reads the export against the
@@ -300,13 +355,14 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await page.screenshot({ path: path.join(QA_DIR, "audit-signed-out.png"), fullPage: false });
 
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test.skip("Audit (/audit) valid CSV upload + invalid CSV error handling (needs a signed-in session)", async ({
     page,
   }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.goto("/audit", { waitUntil: "load" });
     const fileInput = page.locator('input[type="file"]');
     await expect(fileInput).toBeAttached();
@@ -337,13 +393,14 @@ test.describe("Phase 5: Whole-site UI QA", () => {
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test("Environments (/environments) three-environment cost, schedule saving & Terraform preview", async ({
     page,
   }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
     await page.goto("/environments", { waitUntil: "load" });
 
     // All three environments, in promotion order rather than API order.
@@ -380,13 +437,14 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await page.screenshot({ path: path.join(QA_DIR, "environments-desktop.png"), fullPage: false });
 
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 
   test("Connect (/connect auth gate) & FinOps Live Demo (/finops?provider=aws&account_id=demo)", async ({
     page,
   }) => {
-    const { consoleErrors, failedRequests } = trackPageHealth(page);
+    const { consoleErrors, failedRequests, settle } = trackPageHealth(page);
 
     // /connect is Clerk-protected: unauthenticated visitor should cleanly land on sign-in or /connect without 500
     const connectRes = await page.goto("/connect", { waitUntil: "load" });
@@ -403,6 +461,7 @@ test.describe("Phase 5: Whole-site UI QA", () => {
     await page.screenshot({ path: path.join(QA_DIR, "finops-desktop.png"), fullPage: false });
 
     expect(consoleErrors).toEqual([]);
+    await settle();
     expect(failedRequests).toEqual([]);
   });
 });
