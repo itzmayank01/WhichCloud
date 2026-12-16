@@ -1637,6 +1637,15 @@ export type ConnectionSetup = {
   service_account_email?: string;
   /** GCP: the dataset label key that proves the caller controls the dataset. */
   ownership_label?: string;
+  /** AWS only: the exact IAM actions the role will be granted.
+   *
+   *  The connect page builds the command that CREATES that role, so a list
+   *  written out in the page is a second source of truth for what the
+   *  customer actually grants — and the only one that takes effect. Prefer
+   *  this; the page's own copy is a fallback for the minutes after a
+   *  frontend deploy when the API has not caught up, and a test holds the
+   *  two equal. */
+  policy_actions?: string[];
   existing_connection?: {
     account_id: string;
     role_arn: string;

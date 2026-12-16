@@ -247,9 +247,15 @@ def setup(config: dict) -> Setup:
     external_id = config.get("external_id", "")
     return Setup(
         grants=(
-            "Read-only access to your AWS Cost Explorer totals. It cannot "
-            "see your resources, read your data, or change anything, and "
-            "you can revoke it by deleting the role."
+            "Read-only access to two things: your Cost Explorer totals, and "
+            "an inventory of what you are running — the names, sizes and "
+            "regions of your EC2 instances, EBS volumes, elastic IPs, VPCs, "
+            "S3 buckets, RDS databases, ECS clusters, Lambda functions and "
+            "DynamoDB tables. The inventory is what lets idle spend be "
+            "attributed to the resource causing it. It cannot read what is "
+            "inside any of them — no object contents, no database rows, no "
+            "function code — and it cannot create, change or delete "
+            "anything. Revoke it by deleting the role."
         ),
         stores_secret=False,
         steps=[

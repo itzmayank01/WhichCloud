@@ -21,6 +21,31 @@ const POLL_INTERVAL_MS = 6000;
 //: and pasting -- with the backend possibly cold-starting underneath.
 const POLL_WINDOW_MS = 5 * 60 * 1000;
 
+/**
+ * Mirror of POLICY_ACTIONS in backend/whichcloud/connections/aws.py.
+ *
+ * Used only when the API response predates `policy_actions` — a frontend
+ * deploy that lands before the backend one. Held equal to the backend by
+ * tests/aws-policy-parity.spec.ts, which reads the Python directly: a
+ * mirror nothing checks is how the two drifted the first time.
+ */
+const FALLBACK_POLICY_ACTIONS = [
+  "ce:GetCostAndUsage",
+  "ce:GetDimensionValues",
+  "ce:GetCostForecast",
+  "ce:GetRightsizingRecommendation",
+  "ec2:DescribeInstances",
+  "ec2:DescribeVolumes",
+  "ec2:DescribeAddresses",
+  "ec2:DescribeVpcs",
+  "ec2:DescribeRegions",
+  "s3:ListAllMyBuckets",
+  "ecs:ListClusters",
+  "lambda:ListFunctions",
+  "dynamodb:ListTables",
+  "rds:DescribeDBInstances",
+];
+
 export default function ConnectAwsPage() {
   const router = useRouter();
   const { getToken, userId, isLoaded } = useAuth();
@@ -86,6 +111,18 @@ export default function ConnectAwsPage() {
 
 
   const externalId = setupData?.external_id || "";
+  /* What the role is granted, from the server. The constant below is only
+     for the minutes after a frontend deploy when the API has not caught up
+     — without it the page would show no command at all during that window.
+     tests/aws-policy-parity.spec.ts reads the backend's list and fails if
+     this copy falls behind, so the fallback cannot quietly become wrong. */
+  const policyActions = useMemo(
+    () =>
+      setupData?.policy_actions?.length
+        ? setupData.policy_actions
+        : FALLBACK_POLICY_ACTIONS,
+    [setupData],
+  );
   const ourAccountId = setupData?.our_account_id || "";
   const accountIdValid = /^\d{12}$/.test(awsAccountId.trim());
   const derivedRoleArn = accountIdValid
@@ -111,6 +148,7 @@ export default function ConnectAwsPage() {
    * is global, so there is no region to get wrong either. */
   const roleCommand = useMemo(() => {
     if (!externalId || !ourAccountId) return "";
+    if (policyActions.length === 0) return "";
     const trust = JSON.stringify({
       Version: "2012-10-17",
       Statement: [
@@ -127,22 +165,14 @@ export default function ConnectAwsPage() {
       Statement: [
         {
           Effect: "Allow",
-          Action: [
-            "ce:GetCostAndUsage",
-            "ce:GetDimensionValues",
-            "ce:GetCostForecast",
-            "ce:GetRightsizingRecommendation",
-            "ec2:DescribeInstances",
-            "ec2:DescribeVolumes",
-            "ec2:DescribeAddresses",
-            "ec2:DescribeVpcs",
-            "ec2:DescribeRegions",
-            "s3:ListAllMyBuckets",
-            "ecs:ListClusters",
-            "lambda:ListFunctions",
-            "dynamodb:ListTables",
-            "rds:DescribeDBInstances",
-          ],
+          /* From the server. This command is what actually creates the
+             role, so whatever is listed here IS the grant — and a list
+             maintained here as well as in the backend is two sources of
+             truth for it, one of which nothing tests. They had already
+             drifted apart once: the sentence above this command promised
+             "it cannot see your resources" long after nine
+             resource-reading actions had been added below it. */
+          Action: policyActions,
           Resource: "*",
         },
       ],
@@ -161,7 +191,7 @@ export default function ConnectAwsPage() {
       `  --policy-document '${permissions}' && \\`,
       `echo "Ready! Role ARN: $(aws iam get-role --role-name WhichCloudCostRole --query Role.Arn --output text)"`,
     ].join("\n");
-  }, [externalId, ourAccountId]);
+  }, [externalId, ourAccountId, policyActions]);
 
   const cloudShellUrl = "https://console.aws.amazon.com/cloudshell/home?region=us-east-1";
 

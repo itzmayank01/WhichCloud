@@ -3111,6 +3111,8 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
     existing_connection = None
     service_account_email = ""
     ownership_label = ""
+    #: AWS only: the exact IAM actions the role will be granted.
+    policy_actions: list[str] = []
 
     if p == "aws":
         from whichcloud.connections import aws as conn_aws
@@ -3168,6 +3170,14 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         ]
         our_account_id = conn_aws.our_account_id()
         identity_problem = conn_aws.identity_problem()
+        # The exact actions the role will be granted. Sent rather than left
+        # for the page to restate, because the page builds the command that
+        # CREATES the role: a list written out there is a second source of
+        # truth for what the customer actually grants, and the only one that
+        # takes effect. The two had already diverged once by the time this
+        # was added -- the consent sentence beside them described a narrower
+        # grant than either.
+        policy_actions = list(conn_aws.POLICY_ACTIONS)
     elif p == "azure":
         from whichcloud.connections import azure as conn_azure
 
@@ -3230,6 +3240,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         "existing_connection": existing_connection,
         "service_account_email": service_account_email,
         "ownership_label": ownership_label,
+        "policy_actions": policy_actions,
     }
 
 
