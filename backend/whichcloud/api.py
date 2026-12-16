@@ -3113,6 +3113,20 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
     ownership_label = ""
     #: AWS only: the exact IAM actions the role will be granted.
     policy_actions: list[str] = []
+    #: Shown ONLY to an operator of this deployment, and only when the
+    #: deployment itself is the thing that is broken.
+    #:
+    #: A visitor who lands on a connect page with no AWS identity is
+    #: correctly told there is nothing they can do -- the fault is on this
+    #: side of the wire. But the person who CAN fix it reads the same page
+    #: and is told the same thing, so the one useful instruction in the
+    #: codebase (render.yaml's comment, naming the least-privilege policy
+    #: the deployment identity needs) is the one place they will not look.
+    #:
+    #: Gated on owner status rather than merely being signed in: which
+    #: environment variables a deployment is missing is operational
+    #: detail, and there is no reason for a customer to learn it.
+    operator_hint = ""
 
     if p == "aws":
         from whichcloud.connections import aws as conn_aws
@@ -3178,6 +3192,28 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         # was added -- the consent sentence beside them described a narrower
         # grant than either.
         policy_actions = list(conn_aws.POLICY_ACTIONS)
+        if identity_problem:
+            try:
+                is_operator = entitlements.context_for(owner).status == "owner"
+            except Exception:
+                # Never let a plan lookup turn a broken-but-explained page
+                # into a 500. The hint is a convenience; the explanation
+                # above it is the part that matters.
+                is_operator = False
+            if is_operator:
+                operator_hint = (
+                    "You are an operator of this deployment, so this one is "
+                    "yours: create an IAM user in the AWS account customers "
+                    "should trust, give it only "
+                    '{"Effect":"Allow","Action":"sts:AssumeRole",'
+                    '"Resource":"arn:aws:iam::*:role/WhichCloudCostRole"} '
+                    "— it needs nothing else, and sts:GetCallerIdentity "
+                    "requires no permission at all — then set "
+                    "AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and "
+                    "AWS_DEFAULT_REGION on the backend service. The account "
+                    "id is read from STS afterwards, so leave "
+                    "WHICHCLOUD_AWS_ACCOUNT_ID unset."
+                )
     elif p == "azure":
         from whichcloud.connections import azure as conn_azure
 
@@ -3241,6 +3277,7 @@ def connection_setup(body: ConnectionSetupIn, owner: str = Depends(finops_owner)
         "service_account_email": service_account_email,
         "ownership_label": ownership_label,
         "policy_actions": policy_actions,
+        "operator_hint": operator_hint,
     }
 
 

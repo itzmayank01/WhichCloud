@@ -572,6 +572,16 @@ resource "aws_iam_role_policy" "whichcloud_cost_explorer_readonly" {
               on it; the account id is then read from STS, not configured.
               Nothing to do on your side.
             </p>
+            {setupData?.operator_hint && (
+              /* Only an operator sees this: which env vars a deployment is
+                 missing is operational detail, and a customer has no use
+                 for it. For the person who can actually fix it, the line
+                 above ("nothing to do on your side") was a dead end. */
+              <p className="mt-2.5 rounded-lg border border-caution/40 bg-caution/10 p-2.5 text-[12.5px] leading-relaxed">
+                <span className="font-semibold">For you, as operator:</span>{" "}
+                {setupData.operator_hint}
+              </p>
+            )}
             {setupData?.grants && (
               /* The one thing that is knowable without an identity, and the
                  thing worth knowing before you commit: what it would be

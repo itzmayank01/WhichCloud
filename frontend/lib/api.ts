@@ -1646,6 +1646,11 @@ export type ConnectionSetup = {
    *  frontend deploy when the API has not caught up, and a test holds the
    *  two equal. */
   policy_actions?: string[];
+  /** Set only when this deployment is the thing that is broken AND the
+   *  caller operates it. A visitor is told there is nothing they can do,
+   *  which is true; without this the person who CAN fix it was told the
+   *  same thing. */
+  operator_hint?: string;
   existing_connection?: {
     account_id: string;
     role_arn: string;
