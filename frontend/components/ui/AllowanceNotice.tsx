@@ -45,6 +45,13 @@ export function AllowanceNotice({
 
   return (
     <div
+      /* A stable hook for the tests that must stand aside when the shared
+         anonymous allowance is spent. They used to match the prose, and
+         when the prose was rewritten the guard stopped matching without
+         anyone noticing: the tests then went red for a reason that is not
+         a defect, which is the fastest way to teach a team to ignore a red
+         suite. Copy is for readers and changes; this is for the suite. */
+      data-testid="allowance-notice"
       role="status"
       className={`rounded-lg border border-accent-line border-l-2 border-l-accent bg-accent-wash px-3.5 py-3 ${className}`}
     >

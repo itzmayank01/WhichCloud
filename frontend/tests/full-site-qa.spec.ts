@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { skipIfAllowanceSpent } from "./helpers/allowance";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,15 +22,6 @@ const ALERT_SELECTOR = '[role="alert"]:not(#__next-route-announcer__)';
  * Pass WHICHCLOUD_ANON_ESTIMATES_PER_MONTH to the backend, or sign the run
  * in, to make these execute.
  */
-async function skipIfAllowanceSpent(page: import("@playwright/test").Page) {
-  const banner = page.getByText(/used all \d+ architecture estimates/i).first();
-  if (await banner.isVisible().catch(() => false)) {
-    test.skip(
-      true,
-      "anonymous estimate allowance is spent on this machine — not a UI failure",
-    );
-  }
-}
 
 function trackPageHealth(page: import("@playwright/test").Page) {
   const consoleErrors: string[] = [];
