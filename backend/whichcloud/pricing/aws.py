@@ -606,19 +606,41 @@ def load_database_prices(region_key: str) -> list[PricePoint]:
     return points
 
 
+#: Which S3 product speaks for a storage CLASS, named by AWS's `volumeType`.
+#:
+#: AWS files several different products under one `storageClass`: "Archive"
+#: holds Glacier ($0.0045/GB-month in Mumbai) AND two transient restore-staging
+#: products ($0.023); "Intelligent-Tiering" holds five tiers at five prices;
+#: "Infrequent Access" holds One Zone next to Standard-IA. The loader used to
+#: keep whichever the file listed first, and the listing order is not part of
+#: AWS's contract -- the same Mumbai catalog priced "S3 Archive" at $0.0045 in
+#: September and $0.023 in December, five times over, for a class nobody had
+#: repriced. The headline product of each class is named here instead, so the
+#: answer no longer depends on the order a JSON file happens to be written in.
+_S3_CLASS_REPRESENTATIVE = {
+    "General Purpose": "Standard",
+    "Infrequent Access": "Standard - Infrequent Access",
+    "Archive": "Amazon Glacier",
+    "Archive Instant Retrieval": "Glacier Instant Retrieval",
+    "Intelligent-Tiering": "Intelligent-Tiering Frequent Access",
+    "High Performance": "Express One Zone",
+}
+
+
 def load_storage_prices(region_key: str) -> list[PricePoint]:
     """S3 storage classes, priced per GB-month."""
     region = provider_region(region_key, "aws")
     doc = _load_bulk(BULK_SERVICES["storage"], region_key)
 
-    points: list[PricePoint] = []
-    seen: set[str] = set()
+    # Every candidate product per class first, choose afterwards: choosing
+    # while iterating is what made the result depend on iteration order.
+    candidates: dict[str, list[tuple[str, str, Decimal, str]]] = {}
     for sku, product in doc.get("products", {}).items():
         if product.get("productFamily") != "Storage":
             continue
         attrs = product.get("attributes", {})
         storage_class = attrs.get("storageClass", "")
-        if not storage_class or storage_class in seen:
+        if not storage_class:
             continue
 
         found = _cheapest_dimension(doc, sku)
@@ -627,8 +649,19 @@ def load_storage_prices(region_key: str) -> list[PricePoint]:
         price, unit = found
         if unit != "GB-Mo":
             continue  # tag and request meters ride in the same family
-        seen.add(storage_class)
+        candidates.setdefault(storage_class, []).append(
+            (attrs.get("volumeType", ""), sku, price, unit)
+        )
 
+    points: list[PricePoint] = []
+    for storage_class in sorted(candidates):
+        # Sorted, so a class with no named representative still resolves the
+        # same way on every run rather than by the file's order.
+        options = sorted(candidates[storage_class])
+        wanted = _S3_CLASS_REPRESENTATIVE.get(storage_class)
+        _volume, _sku, price, unit = next(
+            (o for o in options if o[0] == wanted), options[0]
+        )
         points.append(
             PricePoint(
                 provider="aws",
