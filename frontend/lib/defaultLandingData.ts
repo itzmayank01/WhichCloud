@@ -183,20 +183,14 @@ export const DEFAULT_BY_PROVIDER: Record<string, Option> =
 
 export const DEFAULT_REGIONS = ["india", "us-east", "eu-west", "singapore"];
 
+/* The 12 cheapest machines of at least 2 vCPU / 4 GB in Mumbai, captured
+   2026-12-16. Azure rows come from Microsoft's Retail Prices API; AWS rows
+   come from the EC2 instance catalog, which matched AWS's own Price List
+   exactly (856 of 856 on-demand types) when checked the same day.
+   Only ever shown when the live catalog cannot be reached, and labelled as a
+   sample whenever it is. `fetched_at` is when each row was pulled, not when
+   the page was built -- do not edit it by hand. */
 export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
-  {
-    provider: "azure",
-    region: "centralindia",
-    sku: "Standard_B2pls_v2",
-    name: "B2pls v2",
-    vcpu: 2,
-    memory_gb: 4,
-    arch: "arm64",
-    unit: "hour",
-    hourly_usd: 0.0224,
-    monthly_usd: 16.35,
-    fetched_at: "2026-09-09T05:19:32.602378+00:00",
-  },
   {
     provider: "aws",
     region: "ap-south-1",
@@ -208,7 +202,20 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0224,
     monthly_usd: 16.35,
-    fetched_at: "2026-09-09T05:18:54.350335+00:00",
+    fetched_at: "2026-12-16T08:14:31.808880+00:00",
+  },
+  {
+    provider: "azure",
+    region: "centralindia",
+    sku: "Standard_B2pls_v2",
+    name: "B2pls v2",
+    vcpu: 2,
+    memory_gb: 4,
+    arch: "arm64",
+    unit: "hour",
+    hourly_usd: 0.0224,
+    monthly_usd: 16.35,
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
   },
   {
     provider: "aws",
@@ -221,7 +228,7 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0246,
     monthly_usd: 17.96,
-    fetched_at: "2026-09-09T05:18:54.350335+00:00",
+    fetched_at: "2026-12-16T08:14:31.808880+00:00",
   },
   {
     provider: "azure",
@@ -234,7 +241,7 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0246,
     monthly_usd: 17.96,
-    fetched_at: "2026-09-09T05:19:32.602378+00:00",
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
   },
   {
     provider: "azure",
@@ -247,7 +254,7 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0408,
     monthly_usd: 29.78,
-    fetched_at: "2026-09-09T05:19:32.602378+00:00",
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
   },
   {
     provider: "aws",
@@ -260,7 +267,7 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0426,
     monthly_usd: 31.1,
-    fetched_at: "2026-09-09T05:18:54.350335+00:00",
+    fetched_at: "2026-12-16T08:14:31.808880+00:00",
   },
   {
     provider: "azure",
@@ -273,33 +280,7 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0426,
     monthly_usd: 31.1,
-    fetched_at: "2026-09-09T05:19:32.602378+00:00",
-  },
-  {
-    provider: "aws",
-    region: "ap-south-1",
-    sku: "t4g.large",
-    name: "t4g.large",
-    vcpu: 2,
-    memory_gb: 8,
-    arch: "arm64",
-    unit: "hour",
-    hourly_usd: 0.0448,
-    monthly_usd: 32.7,
-    fetched_at: "2026-09-09T05:18:54.350335+00:00",
-  },
-  {
-    provider: "azure",
-    region: "centralindia",
-    sku: "Standard_B2ps_v2",
-    name: "B2ps v2",
-    vcpu: 2,
-    memory_gb: 8,
-    arch: "arm64",
-    unit: "hour",
-    hourly_usd: 0.0448,
-    monthly_usd: 32.7,
-    fetched_at: "2026-09-09T05:19:32.602378+00:00",
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
   },
   {
     provider: "aws",
@@ -312,32 +293,70 @@ export const DEFAULT_PRICE_TICKER_ROWS: CatalogRow[] = [
     unit: "hour",
     hourly_usd: 0.0448,
     monthly_usd: 32.7,
-    fetched_at: "2026-09-09T05:18:54.350335+00:00",
-  },
-  {
-    provider: "azure",
-    region: "centralindia",
-    sku: "Standard_D2ps_v6",
-    name: "D2ps v6",
-    vcpu: 2,
-    memory_gb: 8,
-    arch: "arm64",
-    unit: "hour",
-    hourly_usd: 0.0462,
-    monthly_usd: 33.73,
-    fetched_at: "2026-09-09T05:19:32.602378+00:00",
+    fetched_at: "2026-12-16T08:14:31.808880+00:00",
   },
   {
     provider: "aws",
     region: "ap-south-1",
-    sku: "c7g.large",
-    name: "c7g.large",
+    sku: "t4g.large",
+    name: "t4g.large",
     vcpu: 2,
-    memory_gb: 4,
+    memory_gb: 8,
     arch: "arm64",
     unit: "hour",
-    hourly_usd: 0.0491,
-    monthly_usd: 35.84,
-    fetched_at: "2026-09-09T05:18:54.350335+00:00",
+    hourly_usd: 0.0448,
+    monthly_usd: 32.7,
+    fetched_at: "2026-12-16T08:14:31.808880+00:00",
+  },
+  {
+    provider: "azure",
+    region: "centralindia",
+    sku: "Standard_B2ls_v2",
+    name: "B2ls v2",
+    vcpu: 2,
+    memory_gb: 4,
+    arch: "x86_64",
+    unit: "hour",
+    hourly_usd: 0.0448,
+    monthly_usd: 32.7,
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
+  },
+  {
+    provider: "azure",
+    region: "centralindia",
+    sku: "Standard_B2ps_v2",
+    name: "B2ps v2",
+    vcpu: 2,
+    memory_gb: 8,
+    arch: "arm64",
+    unit: "hour",
+    hourly_usd: 0.0448,
+    monthly_usd: 32.7,
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
+  },
+  {
+    provider: "azure",
+    region: "centralindia",
+    sku: "Standard_B2s",
+    name: "B2s",
+    vcpu: 2,
+    memory_gb: 4,
+    arch: "x86_64",
+    unit: "hour",
+    hourly_usd: 0.0448,
+    monthly_usd: 32.7,
+    fetched_at: "2026-12-16T08:08:28.161423+00:00",
   },
 ];
+
+/**
+ * When DEFAULT_PRICE_TICKER_ROWS were captured: the newest `fetched_at` among
+ * them. Derived rather than typed beside them, because /prices used to carry
+ * its own copy of this date, and refreshing the rows left the label saying
+ * the sample was older than it was -- or, worse, newer.
+ */
+export const DEFAULT_PRICE_TICKER_CAPTURED_AT: string =
+  DEFAULT_PRICE_TICKER_ROWS.reduce(
+    (latest, row) => (row.fetched_at > latest ? row.fetched_at : latest),
+    "",
+  );

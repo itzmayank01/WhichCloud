@@ -1,6 +1,9 @@
-import { PriceTable } from "@/components/prices/PriceTable";
-import { api, freshness, type CatalogRow } from "@/lib/api";
-import { DEFAULT_PRICE_TICKER_ROWS } from "@/lib/defaultLandingData";
+import { PriceIndex } from "@/components/prices/PriceIndex";
+import { api, type CatalogRow } from "@/lib/api";
+import {
+  DEFAULT_PRICE_TICKER_CAPTURED_AT,
+  DEFAULT_PRICE_TICKER_ROWS,
+} from "@/lib/defaultLandingData";
 
 export const revalidate = 86400;
 
@@ -19,13 +22,6 @@ export const metadata = {
  */
 export default async function PricesPage() {
   let rows: CatalogRow[] = DEFAULT_PRICE_TICKER_ROWS;
-  /* The date the FALLBACK rows were captured, and nothing else.
-     It used to be the initial value of a single `fetchedAt` that the live
-     response overwrote -- so when the catalog could not be reached, the
-     page announced "Last updated: 2026-09-09 UTC" as though it had asked
-     and been told. Kept separate now, and only ever rendered next to an
-     explicit notice that these are the baked-in rows. */
-  const FALLBACK_CAPTURED_AT = "2026-09-09T05:20:27.630370+00:00";
   let fetchedAt = "";
   let total: number | undefined;
   /* Did the live request actually succeed?
@@ -82,74 +78,17 @@ export default async function PricesPage() {
     // leave `liveCatalog` false so it says which rows these are.
   }
 
+  /* The page body is a client component, not markup rendered here.
+     Whatever this function could reach is baked until the next
+     regeneration, and when that was the 12-row sample -- a free-tier
+     backend still asleep -- every visitor got "Offline sample" until then.
+     The browser can wait out a cold start and this function cannot, so what
+     is handed over is the server's best effort plus the means to finish the
+     job. */
   return (
-    <div className="mx-auto max-w-6xl px-6 py-14">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="font-mono text-[13.5px] uppercase tracking-[0.14em] text-accent font-medium">
-          Price index
-        </div>
-        {liveCatalog && fetchedAt ? (
-          <div
-            data-testid="prices-last-updated"
-            className="rounded-full border border-line bg-surface px-3 py-1 font-mono text-[12px] text-ink-2"
-          >
-            {/* One timestamp. It used to print the UTC date and then the
-                same instant again in the viewer's timezone, both inside a
-                label that said UTC. */}
-            Last updated: {freshness(fetchedAt)}
-          </div>
-        ) : (
-          <div
-            data-testid="prices-stale-notice"
-            className="rounded-full border border-caution/40 bg-caution-wash px-3 py-1 font-mono text-[12px] text-caution"
-          >
-            Offline sample · captured {FALLBACK_CAPTURED_AT.slice(0, 10)} UTC
-          </div>
-        )}
-      </div>
-      <h1 className="mt-3 text-balance text-[clamp(1.75rem,3.4vw,2.375rem)] font-semibold leading-[1.06] tracking-[-0.03em]">
-        Every machine, and what it costs
-      </h1>
-      <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-ink-2">
-        The catalog the rest of the site prices against. These are the
-        providers&apos; own published on-demand rates, not estimates and not
-        marked up. Search it, sort it, check any row against the provider.
-      </p>
-
-      {!liveCatalog && (
-        <p className="mt-8 rounded-xl border border-caution/40 bg-caution-wash p-4 text-[14px] text-caution">
-          <strong className="font-semibold">
-            These are not the live prices.
-          </strong>{" "}
-          The catalog could not be reached, so this is a small sample baked
-          into the page when it was built — {rows.length} rows of the ~2,200
-          this region holds. Reload in a moment; the service may be waking up.
-        </p>
-      )}
-
-      <div className="mt-10">
-        <PriceTable rows={rows} total={total} region="Mumbai · ap-south-1 · centralindia · asia-south1" />
-      </div>
-
-      <div className="mt-6 space-y-1.5 font-mono text-[13px] font-medium text-ink-3">
-        {liveCatalog && fetchedAt && <p>Fetched {freshness(fetchedAt)}.</p>}
-        <p>
-          On-demand Linux, no commitment. Spot and committed-use rates are
-          cheaper and are used by the engine where a workload allows them.
-        </p>
-        <p>
-          {/* "All" only when it IS all. The cap is 3,000 and this region
-              holds 2,245, but another region could exceed it, and then
-              this line would be a false claim rather than a stale one. */}
-          {!liveCatalog
-            ? `Showing ${rows.length.toLocaleString()} offline sample rows.`
-            : total && rows.length >= total
-              ? `All ${total.toLocaleString()} machines priced in this region, 1 vCPU to ${Math.max(...rows.map((r) => r.vcpu ?? 0)).toLocaleString()}. Search, filter or sort above to find a size.`
-              : total
-                ? `The ${rows.length.toLocaleString()} largest of ${total.toLocaleString()} machines priced in this region.`
-                : `Showing ${rows.length.toLocaleString()} rows for this region.`}
-        </p>
-      </div>
-    </div>
+    <PriceIndex
+      initial={{ rows, total, live: liveCatalog, fetchedAt }}
+      fallbackCapturedAt={DEFAULT_PRICE_TICKER_CAPTURED_AT}
+    />
   );
 }
