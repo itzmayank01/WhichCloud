@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { CloudShellLink } from "@/components/ui/CloudShellLink";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
@@ -178,6 +179,18 @@ export default function ConnectAzurePage() {
         <p className="mt-6 text-[14px] text-ink-3">
           The below instructions are completed using the Azure CLI. For instructions on how to set up the integration using the Azure portal, see the documentation.
         </p>
+
+        {/* Parity with the AWS page, which hands people a console that is
+            already signed in rather than asking them to install a CLI and
+            authenticate it first. Nothing durable is left on their machine
+            this way either. */}
+        <div className="mt-3 flex flex-wrap items-center gap-2.5">
+          <CloudShellLink href="https://shell.azure.com" label="Azure Cloud Shell" />
+          <span className="text-[12.5px] text-ink-3">
+            already signed in as you — no CLI to install, and no credentials
+            left on your machine
+          </span>
+        </div>
 
         {/* Step 1: Grant Access */}
         <div className="mt-7">

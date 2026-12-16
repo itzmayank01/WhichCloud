@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { CloudShellLink } from "@/components/ui/CloudShellLink";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
@@ -208,6 +209,19 @@ bq update --set_label ${ownershipLabel || "<YOUR_WHICHCLOUD_LABEL>"}:reader \\
           <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
             If you have not exported billing data to BigQuery yet, follow the Google Cloud Billing documentation. Once you have set up Cloud Billing exports, you can continue with the steps below.
           </p>
+
+          {/* Parity with the AWS page: a shell that is already signed in,
+              rather than "install gcloud, then authenticate it". */}
+          <div className="mt-3 flex flex-wrap items-center gap-2.5">
+            <CloudShellLink
+              href="https://shell.cloud.google.com"
+              label="Google Cloud Shell"
+            />
+            <span className="text-[12.5px] text-ink-3">
+              already signed in as you — gcloud is installed there, and no
+              credentials are left on your machine
+            </span>
+          </div>
 
           <div className="mt-5 flex gap-3.5 rounded-xl border border-line bg-sunk p-4">
             <Icon icon="mdi:lightbulb-outline" className="h-5 w-5 shrink-0 text-amber-500 mt-0.5" />
