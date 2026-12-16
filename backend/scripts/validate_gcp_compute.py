@@ -11,10 +11,14 @@ A predefined machine type is exactly its parts, so the two can be compared:
 
     expected = vCPUs x core rate  +  memory GB x ram rate
 
+E2 shared-core types (e2-micro, e2-small, e2-medium) follow it too, with the
+vCPUs they are *billed* for rather than the 2 the guest sees -- 0.25, 0.5 and
+1. Skipping them on the belief that they "do not follow the formula" is how an
+audit once passed while e2-micro was priced 5.6x too high.
+
 Anything that is not a plain predefined type is skipped rather than forced:
-shared-core types (e2-micro and friends) are not sold as whole cores and do
-not follow the formula, and sole-tenancy, commitment, spot and premium SKUs
-are different products that happen to match on family name.
+sole-tenancy, commitment, spot and premium SKUs are different products that
+happen to match on family name.
 
     python scripts/validate_gcp_compute.py --region india
 """
@@ -41,8 +45,9 @@ GREEN, YELLOW, RED, BOLD, DIM, RESET = (
 # products that mention the same family names.
 EXCLUDE = ("sole tenancy", "premium", "commitment", "preemptible", "spot", "custom")
 
-# e2-micro, e2-small and e2-medium are fractions of a core, sold as a bundle
-# rather than as cores plus RAM, so the formula does not describe them.
+# Shared-core names: a name that looks shared-core but has no billed-vCPU
+# entry (f1-micro, g1-small and friends have their own SKUs) is skipped
+# rather than forced through a formula that does not describe it.
 SHARED_CORE = re.compile(r"-(micro|small|medium)$")
 
 # Machines that carry hardware beyond cores and RAM. Their price legitimately
@@ -141,7 +146,8 @@ def main() -> int:
     worst: list[tuple[str, Decimal, Decimal, float]] = []
 
     for name, (price, vcpu, memory) in sorted(mine.items()):
-        if SHARED_CORE.search(name):
+        billed = gcp.E2_SHARED_CORE_BILLED_VCPU.get(name)
+        if SHARED_CORE.search(name) and billed is None:
             continue
         if ATTACHED.search(name) or family_of(name) in ATTACHED_FAMILIES:
             skipped_attached += 1
@@ -155,7 +161,8 @@ def main() -> int:
         is_highmem = "highmem" in name.lower()
         core_rate = r.get("core_highmem") if is_highmem and "core_highmem" in r else r["core"]
         ram_rate = r.get("ram_highmem") if is_highmem and "ram_highmem" in r else r["ram"]
-        expected = core_rate * Decimal(vcpu) + ram_rate * Decimal(str(memory))
+        billed_vcpus = billed if billed is not None else Decimal(vcpu)
+        expected = core_rate * billed_vcpus + ram_rate * Decimal(str(memory))
         if expected <= 0:
             continue
         checked += 1

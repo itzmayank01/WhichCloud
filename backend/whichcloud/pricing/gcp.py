@@ -27,13 +27,29 @@ from .specs import gcp_arch_for
 
 INSTANCES_URL = "https://instances.vantage.sh/gcp/instances.json"
 
-# E2 shared-core machines are billed as a fraction of a vCPU plus their RAM, so
-# each costs exactly this fraction of e2-standard-2 (2 vCPU + 8 GB). Vantage
-# lists them with 2 full vCPUs and prices them like a nearly-full machine --
-# about 6x too high for e2-micro. Checked against Google's own Mumbai SKUs:
-# core 0.0262 + 0.25 of that + 1 GB of RAM gives 0.0101 for e2-micro (Google's
-# burstable-micro SKU says 0.0091), 0.0201 for e2-small, 0.0402 for e2-medium.
-_E2_SHARED_CORE = {"e2-micro": Decimal("0.125"), "e2-small": Decimal("0.25"), "e2-medium": Decimal("0.5")}
+#: What each E2 shared-core machine is *billed* for. The guest sees 2 vCPUs, but
+#: Google's machine-type documentation lists "Fractional vCPUs" of 0.25, 0.5
+#: and 1 -- the share of a physical core the machine is entitled to -- with
+#: 1, 2 and 4 GB of memory. There is no per-machine SKU: usage is metered on
+#: the ordinary "E2 Instance Core" and "E2 Instance Ram" SKUs, so
+#:
+#:     price = billed vCPUs x core rate  +  memory GB x RAM rate
+#:
+#: Vantage's feed lists these machines with their 2 guest vCPUs and prices
+#: them as nearly-full machines: e2-micro 5.6x, e2-small 3.0x and e2-medium
+#: 1.65x too high, identically in every region checked. (The "Micro Instance with
+#: burstable CPU" SKU in the Billing Catalog is f1-micro, a different and
+#: older machine; it is not e2-micro.)
+E2_SHARED_CORE_BILLED_VCPU = {
+    "e2-micro": Decimal("0.25"),
+    "e2-small": Decimal("0.5"),
+    "e2-medium": Decimal("1"),
+}
+#: The one predefined E2 shape whose cores and RAM are in the same proportion
+#: as every shared-core type (4 GB per billed vCPU), so each shared-core price
+#: is a plain fraction of it. Vantage's e2-standard-2 agrees with Google's
+#: per-core and per-GB SKUs; the shared-core rows are derived from it so they
+#: need no Billing Catalog key to price.
 _E2_REFERENCE = "e2-standard-2"
 CATALOG_API = "https://cloudbilling.googleapis.com/v1/services"
 
@@ -75,6 +91,34 @@ def download_instances(force: bool = False) -> Path:
     return dest
 
 
+def _shared_core_rates(
+    name: str, machine: dict, reference: dict, region: str
+) -> dict[str, str]:
+    """On-demand and spot rates for an E2 shared-core machine, or {} when they
+    cannot be derived honestly.
+
+    The machine costs the same share of the reference (e2-standard-2) as it
+    has billed vCPUs. That is exact only while its memory is in the same
+    proportion -- 4 GB per billed vCPU -- so a feed that reports different
+    memory gets no row instead of a plausible wrong one.
+    """
+    ref_vcpu = _decimal(reference.get("vCPU"))
+    ref_memory = _decimal(reference.get("memory"))
+    memory = _decimal(machine.get("memory"))
+    if ref_vcpu is None or ref_memory is None or memory is None:
+        return {}
+    share = E2_SHARED_CORE_BILLED_VCPU[name] / ref_vcpu
+    if memory != ref_memory * share:
+        return {}
+    ref_linux = ((reference.get("pricing") or {}).get(region) or {}).get("linux") or {}
+    rates: dict[str, str] = {}
+    for key in ("ondemand", "spot"):
+        price = _decimal(ref_linux.get(key))
+        if price is not None:
+            rates[key] = str(price * share)
+    return rates
+
+
 def load_compute_prices(region_key: str, path: Path | None = None) -> list[PricePoint]:
     """Every Linux machine type in this region, on-demand and spot."""
     region = provider_region(region_key, "gcp")
@@ -83,14 +127,7 @@ def load_compute_prices(region_key: str, path: Path | None = None) -> list[Price
     with path.open() as fh:
         catalog = json.load(fh)
 
-    reference = next(
-        (
-            ((m.get("pricing") or {}).get(region) or {}).get("linux") or {}
-            for m in catalog
-            if m.get("instance_type") == _E2_REFERENCE
-        ),
-        {},
-    )
+    reference = next((m for m in catalog if m.get("instance_type") == _E2_REFERENCE), {})
 
     points: list[PricePoint] = []
     for machine in catalog:
@@ -98,13 +135,10 @@ def load_compute_prices(region_key: str, path: Path | None = None) -> list[Price
         name = machine.get("instance_type")
         if not name:
             continue
-        if name in _E2_SHARED_CORE:
-            # No reference price means no honest number: leave the row out
-            # rather than ship Vantage's.
-            ref = {k: _decimal(reference.get(k)) for k in ("ondemand", "spot")}
-            linux = {
-                k: str(v * _E2_SHARED_CORE[name]) for k, v in ref.items() if v is not None
-            }
+        if name in E2_SHARED_CORE_BILLED_VCPU:
+            # Never ship the feed's own number for these. If the derivation
+            # is not possible the dict is empty and the row is left out.
+            linux = _shared_core_rates(name, machine, reference, region)
 
         vcpu = int(machine["vCPU"]) if machine.get("vCPU") else None
         mem = float(machine["memory"]) if machine.get("memory") else None
@@ -911,7 +945,13 @@ def fetch_commitment_prices(region_key: str) -> list[PricePoint]:
             continue
         if base.vcpu is None or base.memory_gb is None:
             continue
-        hourly = (pair["cpu"] * Decimal(base.vcpu)
+        # Committed usage is metered like on-demand usage: an E2 shared-core
+        # machine consumes its billed fraction of a vCPU, not the 2 the guest
+        # sees. Using base.vcpu made e2-micro "committed" at 5.6x its own
+        # on-demand price.
+        billed = E2_SHARED_CORE_BILLED_VCPU.get(base.sku)
+        vcpus = billed if billed is not None else Decimal(base.vcpu)
+        hourly = (pair["cpu"] * vcpus
                   + pair["ram"] * Decimal(str(base.memory_gb)))
         points.append(PricePoint(
             provider="gcp", category="compute", sku=f"{base.sku}:commit1yr",
